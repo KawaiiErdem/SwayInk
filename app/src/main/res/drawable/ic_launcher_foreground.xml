@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle drafting circle -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,23 A31,31 0 1,1 53.9,23 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#3A3A44" />
+    <!-- Dynamic oscillating ink stroke -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,67 C36,52 44,72 52,55 C60,38 68,58 76,41"
+        android:strokeWidth="5.5"
+        android:strokeColor="#E85A34"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Precision stylus nib silhouette -->
+    <path
+        android:fillColor="#F3F1EC"
+        android:pathData="M65,25 L79,39 L56,57 L47,48 Z" />
+    <path
+        android:fillColor="#E85A34"
+        android:pathData="M47,48 L56,57 L44,61 Z" />
+    <!-- Pivot anchor dot -->
+    <path
+        android:fillColor="#F3F1EC"
+        android:pathData="M29,67 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+</vector>

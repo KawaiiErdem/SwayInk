@@ -1,0 +1,362 @@
+package com.swayink.studio.renderer
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
+import com.swayink.studio.core.engine.AnimationFrame
+import com.swayink.studio.core.engine.DrawingLayer
+import com.swayink.studio.core.engine.LayerBlendMode
+import com.swayink.studio.core.engine.MotionMath
+import com.swayink.studio.core.engine.ProjectDocument
+import com.swayink.studio.core.engine.Stroke
+import kotlin.math.roundToInt
+
+data class SceneRenderOptions(
+    val showDraftingCheckerboard: Boolean = true,
+    val showDraftingGrid: Boolean = false,
+    val showOnionSkin: Boolean = true,
+    val frameIndexOverride: Int? = null,
+    val liveStroke: Stroke? = null,
+    val liveStrokeLayerId: String? = null,
+    val maxStrokeOrder: Long? = null,
+    val partialStrokeReveal: Float = 1f
+)
+
+class CanvasSceneRenderer(
+    private val imageCache: ProjectImageCache? = null
+) {
+
+    private val strokeRenderer = BrushStrokeRenderer()
+    private val bgPaint = Paint()
+    private val checkerPaint = Paint()
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 1f
+    }
+    private val layerComposePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val imageRect = RectF()
+
+    fun renderScene(
+        canvas: Canvas,
+        document: ProjectDocument,
+        timeSec: Float,
+        options: SceneRenderOptions = SceneRenderOptions()
+    ) {
+        val width = document.canvasWidth.toFloat()
+        val height = document.canvasHeight.toFloat()
+
+        // 1. Background / Transparency checkerboard
+        if (document.transparentBackground) {
+            if (options.showDraftingCheckerboard) {
+                drawCheckerboard(canvas, document.canvasWidth, document.canvasHeight)
+            } else {
+                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            }
+        } else {
+            bgPaint.color = document.backgroundColor
+            canvas.drawRect(0f, 0f, width, height, bgPaint)
+        }
+
+        // 2. Optional drafting grid (editor only)
+        if (options.showDraftingGrid) {
+            drawDraftingGrid(canvas, document.canvasWidth, document.canvasHeight, document.backgroundColor)
+        }
+
+        val frameIndex = (options.frameIndexOverride ?: document.activeFrameIndex)
+            .coerceIn(0, (document.frames.size - 1).coerceAtLeast(0))
+
+        // 3. Onion Skin (previous and next frames)
+        if (options.showOnionSkin && document.onionSkinEnabled && document.frames.size > 1) {
+            val prevCount = document.onionSkinPrevCount.coerceIn(0, 3)
+            for (offset in prevCount downTo 1) {
+                val idx = frameIndex - offset
+                if (idx >= 0) {
+                    val alpha = (0.28f / offset).coerceIn(0.08f, 0.3f)
+                    drawOnionFrame(
+                        canvas = canvas,
+                        frame = document.frames[idx],
+                        document = document,
+                        timeSec = timeSec,
+                        tintColor = Color.argb((alpha * 255).roundToInt(), 92, 148, 224)
+                    )
+                }
+            }
+            val nextCount = document.onionSkinNextCount.coerceIn(0, 3)
+            for (offset in 1..nextCount) {
+                val idx = frameIndex + offset
+                if (idx < document.frames.size) {
+                    val alpha = (0.25f / offset).coerceIn(0.08f, 0.28f)
+                    drawOnionFrame(
+                        canvas = canvas,
+                        frame = document.frames[idx],
+                        document = document,
+                        timeSec = timeSec,
+                        tintColor = Color.argb((alpha * 255).roundToInt(), 224, 164, 67)
+                    )
+                }
+            }
+        }
+
+        // 4. Active frame layers bottom-to-top
+        val activeFrame = document.frames.getOrNull(frameIndex) ?: return
+        for (layer in activeFrame.layers) {
+            if (!layer.visible || layer.opacity <= 0.001f) continue
+            drawLayer(
+                canvas = canvas,
+                layer = layer,
+                document = document,
+                timeSec = timeSec,
+                options = options
+            )
+        }
+    }
+
+    fun renderFrameToBitmap(
+        document: ProjectDocument,
+        frameIndex: Int,
+        timeSec: Float,
+        targetWidth: Int = document.canvasWidth,
+        targetHeight: Int = document.canvasHeight,
+        showCheckerboard: Boolean = false,
+        maxStrokeOrder: Long? = null,
+        partialStrokeReveal: Float = 1f
+    ): Bitmap {
+        val safeW = targetWidth.coerceAtLeast(1)
+        val safeH = targetHeight.coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val scaleX = safeW.toFloat() / document.canvasWidth.toFloat()
+        val scaleY = safeH.toFloat() / document.canvasHeight.toFloat()
+
+        canvas.save()
+        canvas.scale(scaleX, scaleY)
+        val frameDoc = document.copy(activeFrameIndex = frameIndex.coerceIn(0, (document.frames.size - 1).coerceAtLeast(0)))
+        renderScene(
+            canvas = canvas,
+            document = frameDoc,
+            timeSec = timeSec,
+            options = SceneRenderOptions(
+                showDraftingCheckerboard = showCheckerboard,
+                showDraftingGrid = false,
+                showOnionSkin = false,
+                maxStrokeOrder = maxStrokeOrder,
+                partialStrokeReveal = partialStrokeReveal
+            )
+        )
+        canvas.restore()
+        return bitmap
+    }
+
+    fun renderThumbnail(document: ProjectDocument, maxDimension: Int = 512): Bitmap {
+        val aspect = document.canvasWidth.toFloat() / document.canvasHeight.toFloat().coerceAtLeast(1f)
+        val targetW: Int
+        val targetH: Int
+        if (aspect >= 1f) {
+            targetW = maxDimension
+            targetH = (maxDimension / aspect).roundToInt().coerceAtLeast(1)
+        } else {
+            targetH = maxDimension
+            targetW = (maxDimension * aspect).roundToInt().coerceAtLeast(1)
+        }
+        return renderFrameToBitmap(
+            document = document,
+            frameIndex = document.activeFrameIndex,
+            timeSec = 0f,
+            targetWidth = targetW,
+            targetHeight = targetH,
+            showCheckerboard = document.transparentBackground
+        )
+    }
+
+    private fun drawLayer(
+        canvas: Canvas,
+        layer: DrawingLayer,
+        document: ProjectDocument,
+        timeSec: Float,
+        options: SceneRenderOptions
+    ) {
+        val width = document.canvasWidth.toFloat()
+        val height = document.canvasHeight.toFloat()
+        val transform = MotionMath.evaluateLayerTransform(
+            layer = layer,
+            timeSec = timeSec,
+            loopDurationSec = document.loopDurationSec,
+            canvasWidth = document.canvasWidth,
+            canvasHeight = document.canvasHeight
+        )
+
+        val needsOffscreenLayer = layer.opacity < 0.99f ||
+            layer.blendMode != LayerBlendMode.NORMAL ||
+            layer.strokes.any { it.isEraser } ||
+            (options.liveStroke != null && options.liveStrokeLayerId == layer.id && options.liveStroke.isEraser)
+
+        val saveId = if (needsOffscreenLayer) {
+            layerComposePaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
+            layerComposePaint.xfermode = when (layer.blendMode) {
+                LayerBlendMode.NORMAL -> null
+                LayerBlendMode.MULTIPLY -> PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+                LayerBlendMode.SCREEN -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                LayerBlendMode.ADD -> PorterDuffXfermode(PorterDuff.Mode.ADD)
+            }
+            canvas.saveLayer(0f, 0f, width, height, layerComposePaint)
+        } else {
+            canvas.save()
+        }
+        try {
+            canvas.save()
+            canvas.translate(transform.pivotX + transform.translateX, transform.pivotY + transform.translateY)
+            canvas.rotate(transform.rotationDeg)
+            canvas.scale(transform.scaleX, transform.scaleY)
+            canvas.translate(-transform.pivotX, -transform.pivotY)
+
+            val layerImg = layer.image
+            if (layerImg != null && imageCache != null) {
+                val bmp = imageCache.getOrLoad(document.id, layerImg.assetFileName)
+                if (bmp != null && !bmp.isRecycled) {
+                    val cx = layerImg.x + layerImg.width * 0.5f
+                    val cy = layerImg.y + layerImg.height * 0.5f
+                    val halfW = layerImg.width * layerImg.scale * 0.5f
+                    val halfH = layerImg.height * layerImg.scale * 0.5f
+                    imagePaint.alpha = (layerImg.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
+                    canvas.save()
+                    canvas.rotate(layerImg.rotationDeg, cx, cy)
+                    imageRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+                    canvas.drawBitmap(bmp, null, imageRect, imagePaint)
+                    canvas.restore()
+                }
+            }
+
+            val maxOrder = options.maxStrokeOrder
+            for (stroke in layer.strokes) {
+                if (maxOrder != null && stroke.createdOrder > maxOrder) continue
+                val reveal = if (maxOrder != null && stroke.createdOrder == maxOrder) {
+                    options.partialStrokeReveal
+                } else {
+                    1f
+                }
+                strokeRenderer.drawStroke(
+                    canvas = canvas,
+                    stroke = stroke,
+                    layerMotion = layer.motion,
+                    timeSec = timeSec,
+                    loopDurationSec = document.loopDurationSec,
+                    revealFraction = reveal
+                )
+            }
+
+            if (options.liveStroke != null && options.liveStrokeLayerId == layer.id) {
+                strokeRenderer.drawStroke(
+                    canvas = canvas,
+                    stroke = options.liveStroke,
+                    layerMotion = layer.motion,
+                    timeSec = timeSec,
+                    loopDurationSec = document.loopDurationSec
+                )
+            }
+
+            canvas.restore()
+        } finally {
+            canvas.restoreToCount(saveId)
+        }
+    }
+
+    private fun drawOnionFrame(
+        canvas: Canvas,
+        frame: AnimationFrame,
+        document: ProjectDocument,
+        timeSec: Float,
+        tintColor: Int
+    ) {
+        val onionAlpha = Color.alpha(tintColor) / 255f
+        val solidTint = Color.rgb(Color.red(tintColor), Color.green(tintColor), Color.blue(tintColor))
+
+        for (layer in frame.layers) {
+            if (!layer.visible || layer.opacity <= 0.01f) continue
+            val transform = MotionMath.evaluateLayerTransform(
+                layer = layer,
+                timeSec = timeSec,
+                loopDurationSec = document.loopDurationSec,
+                canvasWidth = document.canvasWidth,
+                canvasHeight = document.canvasHeight
+            )
+            layerComposePaint.alpha = (onionAlpha * layer.opacity * 255f).roundToInt().coerceIn(0, 255)
+            layerComposePaint.xfermode = null
+            val saveId = canvas.saveLayer(
+                0f,
+                0f,
+                document.canvasWidth.toFloat(),
+                document.canvasHeight.toFloat(),
+                layerComposePaint
+            )
+            try {
+                canvas.save()
+                canvas.translate(transform.pivotX + transform.translateX, transform.pivotY + transform.translateY)
+                canvas.rotate(transform.rotationDeg)
+                canvas.scale(transform.scaleX, transform.scaleY)
+                canvas.translate(-transform.pivotX, -transform.pivotY)
+
+                for (stroke in layer.strokes) {
+                    strokeRenderer.drawStroke(
+                        canvas = canvas,
+                        stroke = stroke,
+                        layerMotion = layer.motion,
+                        timeSec = timeSec,
+                        loopDurationSec = document.loopDurationSec,
+                        tintColorOverride = if (stroke.isEraser) null else solidTint
+                    )
+                }
+                canvas.restore()
+            } finally {
+                canvas.restoreToCount(saveId)
+            }
+        }
+    }
+
+    private fun drawCheckerboard(canvas: Canvas, width: Int, height: Int) {
+        val cell = 32f
+        val light = Color.rgb(38, 38, 43)
+        val dark = Color.rgb(28, 28, 32)
+        bgPaint.color = dark
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        checkerPaint.color = light
+
+        var row = 0
+        var y = 0f
+        while (y < height) {
+            var col = row % 2
+            var x = col * cell
+            while (x < width) {
+                canvas.drawRect(
+                    x,
+                    y,
+                    minOf(x + cell, width.toFloat()),
+                    minOf(y + cell, height.toFloat()),
+                    checkerPaint
+                )
+                x += cell * 2f
+            }
+            y += cell
+            row++
+        }
+    }
+
+    private fun drawDraftingGrid(canvas: Canvas, width: Int, height: Int, bgColor: Int) {
+        val luminance = (0.299f * Color.red(bgColor) + 0.587f * Color.green(bgColor) + 0.114f * Color.blue(bgColor)) / 255f
+        gridPaint.color = if (luminance > 0.5f) Color.argb(26, 20, 20, 24) else Color.argb(28, 240, 236, 228)
+        val step = 80f
+        var x = step
+        while (x < width) {
+            canvas.drawLine(x, 0f, x, height.toFloat(), gridPaint)
+            x += step
+        }
+        var y = step
+        while (y < height) {
+            canvas.drawLine(0f, y, width.toFloat(), y, gridPaint)
+            y += step
+        }
+    }
+}

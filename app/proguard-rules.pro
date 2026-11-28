@@ -1,0 +1,1 @@
+# SwayInk ProGuard configuration
