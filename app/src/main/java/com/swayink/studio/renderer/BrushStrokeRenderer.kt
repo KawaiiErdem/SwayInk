@@ -49,8 +49,9 @@ class BrushStrokeRenderer {
 
     private val pointPool = ArrayList<ResolvedPoint>(512)
     private val activePoints = ArrayList<ResolvedPoint>(512)
-    private val ribbonPool = ArrayList<RibbonSample>(512)
-    private val ribbonSamples = ArrayList<RibbonSample>(512)
+    private val stridedPoints = ArrayList<ResolvedPoint>(660)
+    private val ribbonPool = ArrayList<RibbonSample>(768)
+    private val ribbonSamples = ArrayList<RibbonSample>(768)
     private val boilOut = FloatArray(2)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -59,6 +60,7 @@ class BrushStrokeRenderer {
     private val aliasedFillPaint = Paint(0).apply {
         style = Paint.Style.FILL
     }
+    private val layerAlphaPaint = Paint()
     private val dstInMaskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
@@ -230,10 +232,25 @@ class BrushStrokeRenderer {
         colorProvider: (arcLen: Float) -> Int = { baseColor }
     ) {
         ribbonSamples.clear()
-        val n = activePoints.size
-        if (n == 0) return
+        val rawCount = activePoints.size
+        if (rawCount == 0) return
 
-        val p0 = activePoints[0]
+        val pts: List<ResolvedPoint> = if (rawCount <= 650) {
+            activePoints
+        } else {
+            stridedPoints.clear()
+            val stride = ceil(rawCount.toDouble() / 650.0).toInt().coerceAtLeast(2)
+            var idx = 0
+            while (idx < rawCount - 1) {
+                stridedPoints.add(activePoints[idx])
+                idx += stride
+            }
+            stridedPoints.add(activePoints[rawCount - 1])
+            stridedPoints
+        }
+
+        val n = pts.size
+        val p0 = pts[0]
         pushRibbonSample(
             x = p0.x,
             y = p0.y,
@@ -248,12 +265,16 @@ class BrushStrokeRenderer {
         }
 
         val totalArc = totalArcLength()
-        val spanCount = if (n == 2) 1 else (n - 1)
-        val stepLen = max(max(1.8f, stroke.baseSize * 0.35f), totalArc / 240f)
-        val perSpanCap = (280 / spanCount.coerceAtLeast(1)).coerceIn(1, 36)
+        val stepLen = max(max(2.0f, stroke.baseSize * 0.35f), totalArc / 500f)
+        val perSpanCap = when {
+            n <= 30 -> 24
+            n <= 100 -> 6
+            n <= 250 -> 2
+            else -> 1
+        }
 
         if (n == 2) {
-            val p1 = activePoints[1]
+            val p1 = pts[1]
             appendRibbonSpan(
                 sx = p0.x, sy = p0.y, sp = p0.pressure, st = p0.tilt, sa = p0.arcLen,
                 cx = (p0.x + p1.x) * 0.5f, cy = (p0.y + p1.y) * 0.5f,
@@ -273,8 +294,8 @@ class BrushStrokeRenderer {
         var sa = p0.arcLen
 
         for (i in 1 until n - 1) {
-            val curr = activePoints[i]
-            val next = activePoints[i + 1]
+            val curr = pts[i]
+            val next = pts[i + 1]
             val mx = (curr.x + next.x) * 0.5f
             val my = (curr.y + next.y) * 0.5f
             val mp = (curr.pressure + next.pressure) * 0.5f
@@ -295,7 +316,7 @@ class BrushStrokeRenderer {
             sa = ma
         }
 
-        val lastPt = activePoints[n - 1]
+        val lastPt = pts[n - 1]
         appendRibbonSpan(
             sx = sx, sy = sy, sp = sp, st = st, sa = sa,
             cx = (sx + lastPt.x) * 0.5f, cy = (sy + lastPt.y) * 0.5f,
@@ -319,17 +340,27 @@ class BrushStrokeRenderer {
         radiusProvider: (pressure: Float, tilt: Float, arcLen: Float) -> Float,
         colorProvider: (arcLen: Float) -> Int
     ) {
-        val chord = hypot((cx - sx).toDouble(), (cy - sy).toDouble()).toFloat() +
-            hypot((ex - cx).toDouble(), (ey - cy).toDouble()).toFloat()
+        val v1x = cx - sx
+        val v1y = cy - sy
+        val v2x = ex - cx
+        val v2y = ey - cy
+        val l1 = hypot(v1x.toDouble(), v1y.toDouble()).toFloat()
+        val l2 = hypot(v2x.toDouble(), v2y.toDouble()).toFloat()
+        val bendDot = if (l1 > 0.05f && l2 > 0.05f) {
+            (v1x * v2x + v1y * v2y) / (l1 * l2)
+        } else {
+            1f
+        }
+        val cap = if (bendDot < 0.96f) max(perSpanCap, 3).coerceAtMost(4) else perSpanCap
+
+        val chord = l1 + l2
         val alphaS = computeAlpha(baseAlpha, stroke, sp)
         val alphaE = computeAlpha(baseAlpha, stroke, ep)
         val stepsByLen = ceil((chord / stepLen).toDouble()).toInt()
         val stepsByAlpha = ceil((abs(alphaE - alphaS) / 4.0)).toInt()
-        val steps = max(1, max(stepsByLen, stepsByAlpha)).coerceAtMost(perSpanCap)
+        val steps = max(1, max(stepsByLen, stepsByAlpha)).coerceAtMost(cap)
 
         for (s in 1..steps) {
-            val isEndpoint = isFinalSpan && s == steps
-            if (!isEndpoint && ribbonSamples.size >= 319) break
             val u = s.toFloat() / steps.toFloat()
             val inv = 1f - u
             val w0 = inv * inv
@@ -346,7 +377,7 @@ class BrushStrokeRenderer {
                 radius = radiusProvider(p, t, a),
                 alpha = computeAlpha(baseAlpha, stroke, p),
                 color = colorProvider(a),
-                forceAppend = isEndpoint
+                forceAppend = isFinalSpan && s == steps
             )
         }
     }
@@ -414,43 +445,49 @@ class BrushStrokeRenderer {
         }
     }
 
-    private fun buildRibbonOutlinePath(outPath: Path) {
-        outPath.reset()
-        outPath.fillType = Path.FillType.WINDING
+    private fun drawSmoothRibbonGeometry(
+        canvas: Canvas,
+        color: Int,
+        uniformRadius: Boolean
+    ) {
         val m = ribbonSamples.size
         if (m == 0) return
-
-        val s0 = ribbonSamples[0]
-        outPath.moveTo(s0.x + s0.nx * s0.radius, s0.y + s0.ny * s0.radius)
+        strokePaint.pathEffect = null
+        strokePaint.color = color
+        strokePaint.alpha = 255
+        if (m == 1) {
+            fillPaint.color = color
+            fillPaint.alpha = 255
+            val s0 = ribbonSamples[0]
+            canvas.drawCircle(s0.x, s0.y, s0.radius, fillPaint)
+            return
+        }
+        if (uniformRadius) {
+            scratchPath.reset()
+            val s0 = ribbonSamples[0]
+            scratchPath.moveTo(s0.x, s0.y)
+            if (m == 2) {
+                scratchPath.lineTo(ribbonSamples[1].x, ribbonSamples[1].y)
+            } else {
+                for (k in 1 until m - 1) {
+                    val curr = ribbonSamples[k]
+                    val next = ribbonSamples[k + 1]
+                    scratchPath.quadTo(curr.x, curr.y, (curr.x + next.x) * 0.5f, (curr.y + next.y) * 0.5f)
+                }
+                val last = ribbonSamples[m - 1]
+                scratchPath.lineTo(last.x, last.y)
+            }
+            strokePaint.strokeWidth = s0.radius * 2f
+            canvas.drawPath(scratchPath, strokePaint)
+            return
+        }
+        var prev = ribbonSamples[0]
         for (k in 1 until m) {
-            val sk = ribbonSamples[k]
-            outPath.lineTo(sk.x + sk.nx * sk.radius, sk.y + sk.ny * sk.radius)
+            val curr = ribbonSamples[k]
+            strokePaint.strokeWidth = prev.radius + curr.radius
+            canvas.drawLine(prev.x, prev.y, curr.x, curr.y, strokePaint)
+            prev = curr
         }
-
-        val sEnd = ribbonSamples[m - 1]
-        for (step in 1..5) {
-            val theta = (step * PI / 6.0).toFloat()
-            val c = cos(theta)
-            val s = sin(theta)
-            val dirX = sEnd.nx * c + sEnd.tx * s
-            val dirY = sEnd.ny * c + sEnd.ty * s
-            outPath.lineTo(sEnd.x + dirX * sEnd.radius, sEnd.y + dirY * sEnd.radius)
-        }
-
-        for (k in (m - 1) downTo 0) {
-            val sk = ribbonSamples[k]
-            outPath.lineTo(sk.x - sk.nx * sk.radius, sk.y - sk.ny * sk.radius)
-        }
-
-        for (step in 1..5) {
-            val theta = (step * PI / 6.0).toFloat()
-            val c = cos(theta)
-            val s = sin(theta)
-            val dirX = -s0.nx * c - s0.tx * s
-            val dirY = -s0.ny * c - s0.ty * s
-            outPath.lineTo(s0.x + dirX * s0.radius, s0.y + dirY * s0.radius)
-        }
-        outPath.close()
     }
 
     private fun renderRibbonSamples(canvas: Canvas) {
@@ -464,8 +501,6 @@ class BrushStrokeRenderer {
             return
         }
 
-        buildRibbonOutlinePath(scratchPath)
-
         val firstColor = ribbonSamples[0].color
         var uniformColor = true
         var minAlpha = 255
@@ -475,6 +510,7 @@ class BrushStrokeRenderer {
         var minY = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
+        var minRadius = Float.POSITIVE_INFINITY
         var maxRadius = 0f
 
         for (k in 0 until m) {
@@ -487,23 +523,38 @@ class BrushStrokeRenderer {
             if (sk.y < minY) minY = sk.y
             if (sk.x > maxX) maxX = sk.x
             if (sk.y > maxY) maxY = sk.y
+            if (sk.radius < minRadius) minRadius = sk.radius
             if (sk.radius > maxRadius) maxRadius = sk.radius
         }
 
-        // Fast path: uniform color & effectively constant alpha uses 1 crisp drawPath (zero saveLayer, zero dots)
+        val uniformRadius = (maxRadius - minRadius) <= 0.35f
+
+        // Constant color & constant alpha: smooth round-capped geometry (zero swallowtails, zero sharp corners)
         if (uniformColor && (maxAlpha - minAlpha) <= 6) {
-            fillPaint.color = firstColor
-            fillPaint.alpha = (alphaSum.toFloat() / m.toFloat()).roundToInt().coerceIn(0, 255)
-            canvas.drawPath(scratchPath, fillPaint)
+            val avgAlpha = (alphaSum.toFloat() / m.toFloat()).roundToInt().coerceIn(0, 255)
+            if (avgAlpha == 0) return
+            if (avgAlpha >= 253) {
+                drawSmoothRibbonGeometry(canvas, firstColor, uniformRadius)
+                return
+            }
+            val boundPad = maxRadius * 1.4f + 6f
+            saveLayerBounds.set(minX - boundPad, minY - boundPad, maxX + boundPad, maxY + boundPad)
+            layerAlphaPaint.alpha = avgAlpha
+            val saveId = canvas.saveLayer(saveLayerBounds, layerAlphaPaint)
+            try {
+                drawSmoothRibbonGeometry(canvas, firstColor, uniformRadius)
+            } finally {
+                canvas.restoreToCount(saveId)
+            }
             return
         }
 
-        val boundPad = maxRadius + max(6f, maxRadius * 0.5f)
+        val boundPad = maxRadius * 1.85f + 8f
         saveLayerBounds.set(minX - boundPad, minY - boundPad, maxX + boundPad, maxY + boundPad)
         val saveId = canvas.saveLayer(saveLayerBounds, null)
         try {
             val s0 = ribbonSamples[0]
-            val hw0 = s0.radius + max(2f, s0.radius * 0.35f)
+            val hw0 = s0.radius + max(3f, s0.radius * 0.75f)
             val pad0 = s0.radius + 3f
             var prevCenterX = s0.x - s0.tx * pad0
             var prevCenterY = s0.y - s0.ty * pad0
@@ -515,7 +566,7 @@ class BrushStrokeRenderer {
             for (k in 1 until m) {
                 val sPrev = ribbonSamples[k - 1]
                 val sCurr = ribbonSamples[k]
-                val hwCurr = sCurr.radius + max(2f, sCurr.radius * 0.35f)
+                val hwCurr = sCurr.radius + max(3f, sCurr.radius * 0.75f)
                 val endPush = if (k == m - 1) sCurr.radius + 3f else 0f
                 val currCenterX = sCurr.x + sCurr.tx * endPush
                 val currCenterY = sCurr.y + sCurr.ty * endPush
@@ -560,7 +611,12 @@ class BrushStrokeRenderer {
                 prevRy = currRy
             }
 
-            canvas.drawPath(scratchPath, dstInMaskPaint)
+            val maskId = canvas.saveLayer(saveLayerBounds, dstInMaskPaint)
+            try {
+                drawSmoothRibbonGeometry(canvas, Color.WHITE, uniformRadius)
+            } finally {
+                canvas.restoreToCount(maskId)
+            }
         } finally {
             canvas.restoreToCount(saveId)
         }
@@ -817,6 +873,10 @@ class BrushStrokeRenderer {
         scratchPath2.reset()
 
         val n = activePoints.size
+        var prevWx = 0f
+        var prevWy = 0f
+        var prevHx = 0f
+        var prevHy = 0f
         for (i in 0 until n) {
             val pt = activePoints[i]
             val next = activePoints[min(i + 1, n - 1)]
@@ -833,13 +893,30 @@ class BrushStrokeRenderer {
             val hx = wx - nx * stroke.baseSize * 0.14f
             val hy = wy - ny * stroke.baseSize * 0.14f
 
-            if (i == 0) {
-                scratchPath.moveTo(wx, wy)
-                scratchPath2.moveTo(hx, hy)
-            } else {
-                scratchPath.lineTo(wx, wy)
-                scratchPath2.lineTo(hx, hy)
+            when (i) {
+                0 -> {
+                    scratchPath.moveTo(wx, wy)
+                    scratchPath2.moveTo(hx, hy)
+                }
+                1 -> {
+                    if (n == 2) {
+                        scratchPath.lineTo(wx, wy)
+                        scratchPath2.lineTo(hx, hy)
+                    }
+                }
+                else -> {
+                    scratchPath.quadTo(prevWx, prevWy, (prevWx + wx) * 0.5f, (prevWy + wy) * 0.5f)
+                    scratchPath2.quadTo(prevHx, prevHy, (prevHx + hx) * 0.5f, (prevHy + hy) * 0.5f)
+                    if (i == n - 1) {
+                        scratchPath.lineTo(wx, wy)
+                        scratchPath2.lineTo(hx, hy)
+                    }
+                }
             }
+            prevWx = wx
+            prevWy = wy
+            prevHx = hx
+            prevHy = hy
         }
 
         // Translucent liquid halo
@@ -1252,6 +1329,10 @@ class BrushStrokeRenderer {
         scratchPath.reset()
         scratchPath2.reset()
 
+        var prevAx = 0f
+        var prevAy = 0f
+        var prevBx = 0f
+        var prevBy = 0f
         for (i in 0 until n) {
             val pt = activePoints[i]
             val next = activePoints[min(i + 1, n - 1)]
@@ -1269,13 +1350,30 @@ class BrushStrokeRenderer {
             val bx = pt.x - nx * offset
             val by = pt.y - ny * offset
 
-            if (i == 0) {
-                scratchPath.moveTo(ax, ay)
-                scratchPath2.moveTo(bx, by)
-            } else {
-                scratchPath.lineTo(ax, ay)
-                scratchPath2.lineTo(bx, by)
+            when (i) {
+                0 -> {
+                    scratchPath.moveTo(ax, ay)
+                    scratchPath2.moveTo(bx, by)
+                }
+                1 -> {
+                    if (n == 2) {
+                        scratchPath.lineTo(ax, ay)
+                        scratchPath2.lineTo(bx, by)
+                    }
+                }
+                else -> {
+                    scratchPath.quadTo(prevAx, prevAy, (prevAx + ax) * 0.5f, (prevAy + ay) * 0.5f)
+                    scratchPath2.quadTo(prevBx, prevBy, (prevBx + bx) * 0.5f, (prevBy + by) * 0.5f)
+                    if (i == n - 1) {
+                        scratchPath.lineTo(ax, ay)
+                        scratchPath2.lineTo(bx, by)
+                    }
+                }
             }
+            prevAx = ax
+            prevAy = ay
+            prevBx = bx
+            prevBy = by
         }
 
         // Ribbon A (primary)
@@ -1358,23 +1456,37 @@ class BrushStrokeRenderer {
         }
 
         val eraseAlpha = (stroke.opacity * 255f).roundToInt().coerceIn(0, 255)
-        populateRibbonSamples(
-            stroke = stroke,
-            baseColor = Color.BLACK,
-            baseAlpha = eraseAlpha,
-            radiusProvider = { p, _, _ ->
-                segmentWidth(stroke.baseSize, p, 0f, 0.65f, 0f, stroke.pressureToSize) * 0.5f
+        if (eraseAlpha >= 253 && stroke.pressureToSize) {
+            populateRibbonSamples(
+                stroke = stroke,
+                baseColor = Color.BLACK,
+                baseAlpha = eraseAlpha,
+                radiusProvider = { p, _, _ ->
+                    segmentWidth(stroke.baseSize, p, 0f, 0.65f, 0f, true) * 0.5f
+                }
+            )
+            val m = ribbonSamples.size
+            if (m == 0) return
+            if (m == 1) {
+                val s0 = ribbonSamples[0]
+                clearFillPaint.alpha = eraseAlpha
+                canvas.drawCircle(s0.x, s0.y, s0.radius, clearFillPaint)
+                return
             }
-        )
-        if (ribbonSamples.isEmpty()) return
-        clearFillPaint.alpha = eraseAlpha
-        if (ribbonSamples.size == 1) {
-            val s0 = ribbonSamples[0]
-            canvas.drawCircle(s0.x, s0.y, s0.radius, clearFillPaint)
-        } else {
-            buildRibbonOutlinePath(scratchPath)
-            canvas.drawPath(scratchPath, clearFillPaint)
+            clearPaint.alpha = 255
+            var prev = ribbonSamples[0]
+            for (k in 1 until m) {
+                val curr = ribbonSamples[k]
+                clearPaint.strokeWidth = prev.radius + curr.radius
+                canvas.drawLine(prev.x, prev.y, curr.x, curr.y, clearPaint)
+                prev = curr
+            }
+            return
         }
+        buildSmoothPath(activePoints, scratchPath)
+        clearPaint.strokeWidth = stroke.baseSize
+        clearPaint.alpha = eraseAlpha
+        canvas.drawPath(scratchPath, clearPaint)
     }
 
     private fun buildSmoothPath(

@@ -1,6 +1,6 @@
 # SwayInk
 
-SwayInk (v1.1.2) is an open-source, native Android animated drawing and motion studio engineered for large-screen tablets, stylus workflows (Samsung Galaxy Tab S10 Ultra & S Pen), and touch-first Android tablets.
+SwayInk (v1.1.3) is an open-source, native Android animated drawing and motion studio engineered for large-screen tablets, stylus workflows (Samsung Galaxy Tab S10 Ultra & S Pen), and touch-first Android tablets.
 
 It brings together instant procedural stroke animation ("boiling line" / wiggle art), stackable pivot-anchored layer transforms, trace-ready photo layers, frame-by-frame animation with onion skinning, continuous crash-safe autosave, 5-language in-app localization, in-app GitHub release updates, and watermark-free multi-format export.
 
@@ -57,7 +57,7 @@ Requires Android SDK (API 35) and JDK 17+.
 ```
 
 Signed release APK output (when `signing/keystore.properties` or `SWAYINK_KEYSTORE_*` environment variables are configured):
-`app/build/outputs/apk/release/SwayInk-v1.1.2-release.apk`
+`app/build/outputs/apk/release/SwayInk-v1.1.3-release.apk`
 
 For automated GitHub Releases on `v*` tag pushes (`.github/workflows/release.yml`), optionally configure repository secrets:
 - `SWAYINK_KEYSTORE_BASE64`

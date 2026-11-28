@@ -199,4 +199,18 @@ class MotionMathTest {
         assertEquals(curve.first(), preserved.first())
         assertEquals(curve.last(), preserved.last())
     }
+
+    @Test
+    fun longContinuousZigzagPreservesEndpointsAndAllPeaksWithoutTailDrop() {
+        val zigzag = ArrayList<StrokePoint>(600)
+        for (i in 0 until 600) {
+            val wave = kotlin.math.sin(i * 0.25f) * 60f
+            zigzag.add(StrokePoint(x = 120f + wave, y = 40f + i * 2.2f, pressure = 0.7f))
+        }
+        val simplified = StrokeSmoother.simplifyStroke(zigzag, minSpacingPx = 2.0f)
+        assertEquals(zigzag.first(), simplified.first())
+        assertEquals(zigzag.last(), simplified.last())
+        assertTrue("Expected most zigzag samples preserved across full stroke, got ${simplified.size}", simplified.size >= 500)
+        assertTrue("Expected bottom tail samples preserved", simplified.any { it.y > 1300f && kotlin.math.abs(it.x - 120f) > 30f })
+    }
 }

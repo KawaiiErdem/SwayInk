@@ -196,6 +196,7 @@ class DrawingCanvasView(
     private var lastRawPoint: StrokePoint? = null
     private var predictedPoints: List<StrokePoint> = emptyList()
     private var strokePointerId = MotionEvent.INVALID_POINTER_ID
+    private var activeStrokeIsStylus = false
     private var strokePendingCancelIfMultiTouch = false
 
     // Hover state
@@ -576,25 +577,68 @@ class DrawingCanvasView(
             event.size > 0.35f
     }
 
+    private fun findStylusPointerIndex(event: MotionEvent): Int {
+        for (i in 0 until event.pointerCount) {
+            if (isStylusEvent(event, i)) return i
+        }
+        return -1
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         val pointerCount = event.pointerCount
+        val stylusIdx = findStylusPointerIndex(event)
 
-        if (isStylusEvent(event, 0)) {
+        if (stylusIdx >= 0) {
+            markStylusDetected()
+            cancelFingerLongPress()
             motionPredictor?.record(event)
         }
 
-        // Detect multi-touch gestures (2-finger photo transform or pan/zoom/rotate, 2/3-finger tap undo/redo)
-        if (pointerCount >= 2) {
+        // Stylus strokes stay 100% immune to secondary palm/finger contacts
+        if (activeStroke != null && activeStrokeIsStylus) {
+            val idx = event.findPointerIndex(strokePointerId)
+            if (idx >= 0) {
+                when {
+                    action == MotionEvent.ACTION_CANCEL -> {
+                        cancelLiveStroke()
+                        strokePointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                    action == MotionEvent.ACTION_UP ||
+                        (action == MotionEvent.ACTION_POINTER_UP && event.actionIndex == idx) -> {
+                        appendStrokeSamples(event, idx)
+                        commitLiveStroke()
+                        strokePointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                    else -> {
+                        appendStrokeSamples(event, idx)
+                        invalidate()
+                        return true
+                    }
+                }
+            } else {
+                commitLiveStroke()
+                strokePointerId = MotionEvent.INVALID_POINTER_ID
+            }
+        }
+
+        // Multi-touch gestures run ONLY when no stylus pointer is involved
+        if (pointerCount >= 2 && stylusIdx < 0) {
             cancelFingerLongPress()
             if (isPendingButtonTapOrDrag) {
                 isPendingButtonTapOrDrag = false
                 pendingButtonStartPoint = null
             }
-            // Cancel accidental micro-dot stroke if second finger lands immediately
-            if (activeStroke != null && strokePendingCancelIfMultiTouch) {
-                cancelLiveStroke()
+            if (activeStroke != null) {
+                if (strokePendingCancelIfMultiTouch) {
+                    cancelLiveStroke()
+                } else {
+                    commitLiveStroke()
+                }
+                strokePointerId = MotionEvent.INVALID_POINTER_ID
             }
             val transitioningFromSingleFingerImage = isDraggingImage || isScalingImageByCorner
             if (transitioningFromSingleFingerImage) {
@@ -605,18 +649,38 @@ class DrawingCanvasView(
             return true
         }
 
-        if (isMultiTouchGesture) {
+        if (stylusIdx >= 0) {
+            if (isMultiTouchGesture) {
+                if (isTransformingImageMultiTouch) {
+                    isTransformingImageMultiTouch = false
+                    onImageTransformed?.invoke(editImgX, editImgY, editImgScale, editImgRotDeg, true)
+                    notifyPenActivity()
+                }
+                isMultiTouchGesture = false
+                maxPointerCountInGesture = 0
+            }
+        } else if (isMultiTouchGesture) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 finishMultiTouchGesture(event)
             }
             return true
         }
 
-        val isStylus = isStylusEvent(event, 0)
-        if (isStylus) {
-            markStylusDetected()
-            cancelFingerLongPress()
+        val ptrIdx = if (stylusIdx >= 0) stylusIdx else 0
+        val effAction = if (pointerCount > 1 && stylusIdx >= 0) {
+            when (action) {
+                MotionEvent.ACTION_POINTER_DOWN -> if (event.actionIndex == ptrIdx) MotionEvent.ACTION_DOWN else return true
+                MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == ptrIdx) MotionEvent.ACTION_UP else return true
+                MotionEvent.ACTION_CANCEL -> MotionEvent.ACTION_CANCEL
+                else -> MotionEvent.ACTION_MOVE
+            }
+        } else {
+            action
         }
+        val px = event.getX(ptrIdx)
+        val py = event.getY(ptrIdx)
+        val isStylus = isStylusEvent(event, ptrIdx)
+
         val rejectFingerDraw = when (spenSettings.inputDrawMode) {
             InputDrawMode.STYLUS_ONLY -> true
             InputDrawMode.FINGER_AND_STYLUS -> false
@@ -624,7 +688,7 @@ class DrawingCanvasView(
         }
         val isEditingOverlay = isPivotEditMode || (isImageEditMode && document.activeLayer()?.image != null)
         if (!isStylus && rejectFingerDraw && !isEditingOverlay) {
-            when (action) {
+            when (effAction) {
                 MotionEvent.ACTION_DOWN -> {
                     if (spenSettings.fingerLongPressRadialMenu &&
                         !isHovering &&
@@ -634,8 +698,8 @@ class DrawingCanvasView(
                     ) {
                         onCanvasInteractionStarted?.invoke()
                         isTrackingFingerLongPress = true
-                        fingerLongPressStartX = event.x
-                        fingerLongPressStartY = event.y
+                        fingerLongPressStartX = px
+                        fingerLongPressStartY = py
                         removeCallbacks(fingerLongPressRunnable)
                         postDelayed(fingerLongPressRunnable, 360L)
                     }
@@ -643,8 +707,8 @@ class DrawingCanvasView(
                 MotionEvent.ACTION_MOVE -> {
                     if (isTrackingFingerLongPress) {
                         val drift = hypot(
-                            (event.x - fingerLongPressStartX).toDouble(),
-                            (event.y - fingerLongPressStartY).toDouble()
+                            (px - fingerLongPressStartX).toDouble(),
+                            (py - fingerLongPressStartY).toDouble()
                         ).toFloat()
                         if (isLikelyPalm(event) || drift > 12f * resources.displayMetrics.density) {
                             cancelFingerLongPress()
@@ -658,16 +722,16 @@ class DrawingCanvasView(
             return true
         }
 
-        when (action) {
+        when (effAction) {
             MotionEvent.ACTION_DOWN -> {
                 onCanvasInteractionStarted?.invoke()
                 cancelFingerLongPress()
                 isHovering = false
-                strokePointerId = event.getPointerId(0)
+                strokePointerId = event.getPointerId(ptrIdx)
 
                 if (isPivotEditMode) {
                     isDraggingPivot = true
-                    screenToCanvas(event.x, event.y, scratchPointArr)
+                    screenToCanvas(px, py, scratchPointArr)
                     onPivotDragged?.invoke(scratchPointArr[0], scratchPointArr[1], false)
                     notifyPenActivity()
                     invalidate()
@@ -677,8 +741,8 @@ class DrawingCanvasView(
                 val activeImg = if (isImageEditMode) document.activeLayer()?.image else null
                 if (isImageEditMode && activeImg != null) {
                     beginImageEditTracking(activeImg)
-                    screenToCanvas(event.x, event.y, scratchPointArr)
-                    if (hitTestImageCorner(event.x, event.y, activeImg)) {
+                    screenToCanvas(px, py, scratchPointArr)
+                    if (hitTestImageCorner(px, py, activeImg)) {
                         isScalingImageByCorner = true
                         val imgCx = activeImg.x + activeImg.width * 0.5f
                         val imgCy = activeImg.y + activeImg.height * 0.5f
@@ -701,14 +765,14 @@ class DrawingCanvasView(
                 if (buttonHeld) {
                     when (spenSettings.touchHoldButtonAction) {
                         StylusButtonAction.RADIAL_MENU -> {
-                            onOpenRadialMenuAt?.invoke(event.x, event.y)
+                            onOpenRadialMenuAt?.invoke(px, py)
                             return true
                         }
                         StylusButtonAction.EYEDROPPER -> {
                             isSamplingColor = true
-                            sampleScreenX = event.x
-                            sampleScreenY = event.y
-                            updateColorSample(event.x, event.y, isFinal = false)
+                            sampleScreenX = px
+                            sampleScreenY = py
+                            updateColorSample(px, py, isFinal = false)
                             invalidate()
                             return true
                         }
@@ -718,10 +782,10 @@ class DrawingCanvasView(
                         StylusButtonAction.NONE -> {
                             if (spenSettings.smartButtonTapRadialMenu) {
                                 isPendingButtonTapOrDrag = true
-                                buttonTapDownScreenX = event.x
-                                buttonTapDownScreenY = event.y
+                                buttonTapDownScreenX = px
+                                buttonTapDownScreenY = py
                                 buttonTapDownMs = SystemClock.uptimeMillis()
-                                pendingButtonStartPoint = extractStrokePoint(event, -1)
+                                pendingButtonStartPoint = extractStrokePoint(event, -1, ptrIdx)
                                 return true
                             }
                         }
@@ -731,8 +795,8 @@ class DrawingCanvasView(
 
                 if (buttonHeld && spenSettings.touchHoldButtonAction == StylusButtonAction.PAN_CANVAS) {
                     isTouchPanningWithStylus = true
-                    lastStylusPanX = event.x
-                    lastStylusPanY = event.y
+                    lastStylusPanX = px
+                    lastStylusPanY = py
                     return true
                 }
 
@@ -741,22 +805,22 @@ class DrawingCanvasView(
 
                 if (isEyedropperNow) {
                     isSamplingColor = true
-                    sampleScreenX = event.x
-                    sampleScreenY = event.y
-                    updateColorSample(event.x, event.y, isFinal = false)
+                    sampleScreenX = px
+                    sampleScreenY = py
+                    updateColorSample(px, py, isFinal = false)
                     invalidate()
                     return true
                 }
 
-                startStroke(event, buttonHeld)
+                startStroke(event, buttonHeld, pointerIndex = ptrIdx)
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (isPendingButtonTapOrDrag) {
                     val moveDist = hypot(
-                        (event.x - buttonTapDownScreenX).toDouble(),
-                        (event.y - buttonTapDownScreenY).toDouble()
+                        (px - buttonTapDownScreenX).toDouble(),
+                        (py - buttonTapDownScreenY).toDouble()
                     ).toFloat()
                     if (moveDist >= 10f * resources.displayMetrics.density) {
                         isPendingButtonTapOrDrag = false
@@ -765,17 +829,17 @@ class DrawingCanvasView(
                         when (spenSettings.touchHoldButtonAction) {
                             StylusButtonAction.PAN_CANVAS -> {
                                 isTouchPanningWithStylus = true
-                                lastStylusPanX = event.x
-                                lastStylusPanY = event.y
+                                lastStylusPanX = px
+                                lastStylusPanY = py
                             }
                             StylusButtonAction.TEMP_ERASER,
                             StylusButtonAction.TOGGLE_BRUSH_ERASER -> {
-                                startStroke(event, buttonHeld = true, initialPointOverride = startPt)
-                                appendStrokeSamples(event)
+                                startStroke(event, buttonHeld = true, initialPointOverride = startPt, pointerIndex = ptrIdx)
+                                appendStrokeSamples(event, ptrIdx)
                             }
                             else -> {
-                                startStroke(event, buttonHeld = false, initialPointOverride = startPt)
-                                appendStrokeSamples(event)
+                                startStroke(event, buttonHeld = false, initialPointOverride = startPt, pointerIndex = ptrIdx)
+                                appendStrokeSamples(event, ptrIdx)
                             }
                         }
                         invalidate()
@@ -784,14 +848,14 @@ class DrawingCanvasView(
                 }
 
                 if (isDraggingPivot) {
-                    screenToCanvas(event.x, event.y, scratchPointArr)
+                    screenToCanvas(px, py, scratchPointArr)
                     onPivotDragged?.invoke(scratchPointArr[0], scratchPointArr[1], false)
                     invalidate()
                     return true
                 }
 
                 if (isScalingImageByCorner) {
-                    screenToCanvas(event.x, event.y, scratchPointArr)
+                    screenToCanvas(px, py, scratchPointArr)
                     val imgCx = editImgX + editImgW * 0.5f
                     val imgCy = editImgY + editImgH * 0.5f
                     val currDist = hypot(
@@ -805,7 +869,7 @@ class DrawingCanvasView(
                 }
 
                 if (isDraggingImage) {
-                    screenToCanvas(event.x, event.y, scratchPointArr)
+                    screenToCanvas(px, py, scratchPointArr)
                     val dx = scratchPointArr[0] - lastImageDragCanvasX
                     val dy = scratchPointArr[1] - lastImageDragCanvasY
                     lastImageDragCanvasX = scratchPointArr[0]
@@ -818,25 +882,26 @@ class DrawingCanvasView(
                 }
 
                 if (isTouchPanningWithStylus) {
-                    panX += event.x - lastStylusPanX
-                    panY += event.y - lastStylusPanY
-                    lastStylusPanX = event.x
-                    lastStylusPanY = event.y
+                    panX += px - lastStylusPanX
+                    panY += py - lastStylusPanY
+                    lastStylusPanX = px
+                    lastStylusPanY = py
                     updateMatrices()
                     invalidate()
                     return true
                 }
 
                 if (isSamplingColor) {
-                    sampleScreenX = event.x
-                    sampleScreenY = event.y
-                    updateColorSample(event.x, event.y, isFinal = false)
+                    sampleScreenX = px
+                    sampleScreenY = py
+                    updateColorSample(px, py, isFinal = false)
                     invalidate()
                     return true
                 }
 
-                if (activeStroke != null && event.getPointerId(0) == strokePointerId) {
-                    appendStrokeSamples(event)
+                val activeIdx = event.findPointerIndex(strokePointerId)
+                if (activeStroke != null && activeIdx >= 0) {
+                    appendStrokeSamples(event, activeIdx)
                     if (SystemClock.uptimeMillis() - activeStrokeStartMs > 70L || activeStrokePoints.size > 5) {
                         strokePendingCancelIfMultiTouch = false
                     }
@@ -849,7 +914,7 @@ class DrawingCanvasView(
                 if (isPendingButtonTapOrDrag) {
                     isPendingButtonTapOrDrag = false
                     pendingButtonStartPoint = null
-                    if (action == MotionEvent.ACTION_UP &&
+                    if (effAction == MotionEvent.ACTION_UP &&
                         SystemClock.uptimeMillis() - buttonTapDownMs <= 450L
                     ) {
                         if (spenSettings.hapticFeedbackEnabled) {
@@ -863,7 +928,7 @@ class DrawingCanvasView(
 
                 if (isDraggingPivot) {
                     isDraggingPivot = false
-                    screenToCanvas(event.x, event.y, scratchPointArr)
+                    screenToCanvas(px, py, scratchPointArr)
                     onPivotDragged?.invoke(scratchPointArr[0], scratchPointArr[1], true)
                     notifyPenActivity()
                     invalidate()
@@ -893,14 +958,15 @@ class DrawingCanvasView(
 
                 if (isSamplingColor) {
                     isSamplingColor = false
-                    updateColorSample(event.x, event.y, isFinal = action == MotionEvent.ACTION_UP)
+                    updateColorSample(px, py, isFinal = effAction == MotionEvent.ACTION_UP)
                     invalidate()
                     return true
                 }
 
                 if (activeStroke != null) {
-                    if (action == MotionEvent.ACTION_UP) {
-                        appendStrokeSamples(event)
+                    val activeIdx = event.findPointerIndex(strokePointerId).let { if (it >= 0) it else ptrIdx }
+                    if (effAction == MotionEvent.ACTION_UP) {
+                        appendStrokeSamples(event, activeIdx)
                         commitLiveStroke()
                     } else {
                         cancelLiveStroke()
@@ -916,12 +982,16 @@ class DrawingCanvasView(
     private fun startStroke(
         event: MotionEvent,
         buttonHeld: Boolean,
-        initialPointOverride: StrokePoint? = null
+        initialPointOverride: StrokePoint? = null,
+        pointerIndex: Int = 0
     ) {
         val activeLayer = document.activeLayer()
         if (activeLayer != null && activeLayer.locked) return
 
-        val isTailEraser = event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
+        strokePointerId = event.getPointerId(pointerIndex)
+        activeStrokeIsStylus = isStylusEvent(event, pointerIndex)
+
+        val isTailEraser = event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_ERASER
         val tempEraser = buttonHeld && (
             spenSettings.touchHoldButtonAction == StylusButtonAction.TEMP_ERASER ||
                 spenSettings.touchHoldButtonAction == StylusButtonAction.TOGGLE_BRUSH_ERASER
@@ -939,7 +1009,7 @@ class DrawingCanvasView(
         activeStrokeStartMs = SystemClock.uptimeMillis()
         strokePendingCancelIfMultiTouch = true
 
-        val pt = initialPointOverride?.copy(dtMs = 0) ?: extractStrokePoint(event, -1)
+        val pt = initialPointOverride?.copy(dtMs = 0) ?: extractStrokePoint(event, -1, pointerIndex)
         activeStrokePoints.add(pt)
         lastRawPoint = pt
 
@@ -962,24 +1032,41 @@ class DrawingCanvasView(
         invalidate()
     }
 
-    private fun appendStrokeSamples(event: MotionEvent) {
+    private fun appendStrokeSamples(event: MotionEvent, pointerIndex: Int = 0) {
         val history = event.historySize
         for (h in 0 until history) {
-            val pt = extractStrokePoint(event, h)
+            val pt = extractStrokePoint(event, h, pointerIndex)
             addSmoothedPoint(pt)
         }
-        val current = extractStrokePoint(event, -1)
+        val current = extractStrokePoint(event, -1, pointerIndex)
         addSmoothedPoint(current)
 
-        if (spenSettings.motionPredictionEnabled && motionPredictor != null) {
+        if (spenSettings.motionPredictionEnabled && motionPredictor != null && activeStrokeIsStylus) {
             val pred = motionPredictor.predict()
             if (pred != null) {
-                val list = ArrayList<StrokePoint>(pred.historySize + 1)
-                for (h in 0 until pred.historySize) {
-                    list.add(extractStrokePoint(pred, h))
+                val predIdx = pred.findPointerIndex(strokePointerId).let { if (it >= 0) it else 0 }
+                if (pred.pointerCount > 0 && predIdx < pred.pointerCount) {
+                    val lastCommitted = activeStrokePoints.lastOrNull()
+                    val maxJumpCanvas = 180f / zoomScale.coerceAtLeast(0.5f)
+                    val list = ArrayList<StrokePoint>(pred.historySize + 1)
+                    for (h in 0 until pred.historySize) {
+                        val pt = extractStrokePoint(pred, h, predIdx)
+                        if (lastCommitted == null ||
+                            hypot((pt.x - lastCommitted.x).toDouble(), (pt.y - lastCommitted.y).toDouble()) <= maxJumpCanvas
+                        ) {
+                            list.add(pt)
+                        }
+                    }
+                    val tip = extractStrokePoint(pred, -1, predIdx)
+                    if (lastCommitted == null ||
+                        hypot((tip.x - lastCommitted.x).toDouble(), (tip.y - lastCommitted.y).toDouble()) <= maxJumpCanvas
+                    ) {
+                        list.add(tip)
+                    }
+                    predictedPoints = list
+                } else {
+                    predictedPoints = emptyList()
                 }
-                list.add(extractStrokePoint(pred, -1))
-                predictedPoints = list
                 pred.recycle()
             } else {
                 predictedPoints = emptyList()
@@ -1001,28 +1088,28 @@ class DrawingCanvasView(
         }
     }
 
-    private fun extractStrokePoint(event: MotionEvent, historyIndex: Int): StrokePoint {
-        val sx = if (historyIndex >= 0) event.getHistoricalX(0, historyIndex) else event.x
-        val sy = if (historyIndex >= 0) event.getHistoricalY(0, historyIndex) else event.y
+    private fun extractStrokePoint(event: MotionEvent, historyIndex: Int, pointerIndex: Int = 0): StrokePoint {
+        val sx = if (historyIndex >= 0) event.getHistoricalX(pointerIndex, historyIndex) else event.getX(pointerIndex)
+        val sy = if (historyIndex >= 0) event.getHistoricalY(pointerIndex, historyIndex) else event.getY(pointerIndex)
         val rawPressure = if (historyIndex >= 0) {
-            event.getHistoricalPressure(0, historyIndex)
+            event.getHistoricalPressure(pointerIndex, historyIndex)
         } else {
-            event.pressure
+            event.getPressure(pointerIndex)
         }
         val rawTilt = if (historyIndex >= 0) {
-            event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, historyIndex)
+            event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIndex, historyIndex)
         } else {
-            event.getAxisValue(MotionEvent.AXIS_TILT, 0)
+            event.getAxisValue(MotionEvent.AXIS_TILT, pointerIndex)
         }
         val rawOrient = if (historyIndex >= 0) {
-            event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, 0, historyIndex)
+            event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex, historyIndex)
         } else {
-            event.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0)
+            event.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex)
         }
         val eventTime = if (historyIndex >= 0) event.getHistoricalEventTime(historyIndex) else event.eventTime
 
         screenToCanvas(sx, sy, scratchPointArr)
-        val isStylus = isStylusEvent(event, 0)
+        val isStylus = isStylusEvent(event, pointerIndex)
         val shapedPressure = when {
             !isStylus -> 0.72f
             spenSettings.pressureToSize || spenSettings.pressureToOpacity -> {
@@ -1048,6 +1135,7 @@ class DrawingCanvasView(
     private fun commitLiveStroke() {
         val stroke = activeStroke
         activeStroke = null
+        activeStrokeIsStylus = false
         predictedPoints = emptyList()
         if (stroke != null && activeStrokePoints.isNotEmpty()) {
             val commitSpacing = minOf(stroke.baseSize * 0.42f, 2.8f / zoomScale.coerceAtLeast(0.5f))
@@ -1066,6 +1154,7 @@ class DrawingCanvasView(
 
     private fun cancelLiveStroke() {
         activeStroke = null
+        activeStrokeIsStylus = false
         activeStrokePoints.clear()
         predictedPoints = emptyList()
         notifyPenActivity()
