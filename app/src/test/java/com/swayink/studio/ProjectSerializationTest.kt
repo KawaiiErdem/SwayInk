@@ -16,6 +16,7 @@ import com.swayink.studio.core.engine.ProjectDocument
 import com.swayink.studio.core.engine.RadialMenuSlotAction
 import com.swayink.studio.core.engine.RadialMenuTriggerMode
 import com.swayink.studio.core.engine.SPenSettings
+import com.swayink.studio.core.engine.SavedBrushPreset
 import com.swayink.studio.core.engine.Stroke
 import com.swayink.studio.core.engine.StrokePoint
 import com.swayink.studio.core.engine.StudioThemePreset
@@ -220,7 +221,20 @@ class ProjectSerializationTest {
         val customized = SPenSettings(
             smartButtonTapRadialMenu = false,
             fingerLongPressRadialMenu = true,
-            updateRepoSlug = "KawaiiErdem/SwayInk"
+            updateRepoSlug = "KawaiiErdem/SwayInk",
+            lastSelectedBrush = BrushType.INK_GPEN,
+            lastDrawBrush = BrushType.INK_GPEN,
+            brushPresets = mapOf(
+                BrushType.INK_GPEN to SavedBrushPreset(
+                    size = 4.5f,
+                    opacity = 0.85f,
+                    wiggleIntensity = 0.5f,
+                    animSpeed = 1.4f,
+                    stabilization = 0.62f
+                )
+            ),
+            savedRecentColors = listOf(0xFFE85A34.toInt(), 0xFF3E7CB1.toInt()),
+            savedActiveColorArgb = 0xFFE85A34.toInt()
         )
         val encoded = StudioJson.codec.encodeToString(customized)
         val decoded = StudioJson.codec.decodeFromString<SPenSettings>(encoded)
@@ -230,5 +244,7 @@ class ProjectSerializationTest {
         val decodedLegacy = StudioJson.codec.decodeFromString<SPenSettings>(legacySettingsJson)
         assertEquals(true, decodedLegacy.smartButtonTapRadialMenu)
         assertEquals(true, decodedLegacy.fingerLongPressRadialMenu)
+        assertEquals(BrushType.WIGGLE_INK, decodedLegacy.lastSelectedBrush)
+        assertEquals(null, decodedLegacy.savedActiveColorArgb)
     }
 }

@@ -115,7 +115,12 @@ fun SPenSettingsDialog(
                                         themePreset = settings.themePreset,
                                         darkTheme = settings.darkTheme,
                                         language = settings.language,
-                                        updateRepoSlug = settings.updateRepoSlug
+                                        updateRepoSlug = settings.updateRepoSlug,
+                                        lastSelectedBrush = settings.lastSelectedBrush,
+                                        lastDrawBrush = settings.lastDrawBrush,
+                                        brushPresets = settings.brushPresets,
+                                        savedRecentColors = settings.savedRecentColors,
+                                        savedActiveColorArgb = settings.savedActiveColorArgb
                                     )
                                 )
                             },

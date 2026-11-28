@@ -101,6 +101,8 @@ class AppUpdaterTest {
             assertTrue("smartButtonTapSub empty for $lang", strings.smartButtonTapSub.isNotBlank())
             assertTrue("fingerLongPressMenuTitle empty for $lang", strings.fingerLongPressMenuTitle.isNotBlank())
             assertTrue("fingerLongPressMenuSub empty for $lang", strings.fingerLongPressMenuSub.isNotBlank())
+            assertTrue("presetTabS10 empty for $lang", strings.presetTabS10.isNotBlank())
+            assertFalse("Device-specific S10 name in preset for $lang", strings.presetTabS10.contains("s10", ignoreCase = true))
         }
     }
 

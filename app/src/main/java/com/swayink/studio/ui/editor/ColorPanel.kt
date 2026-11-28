@@ -5,8 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,16 +80,25 @@ fun ColorPanel(
     val isCanvasMode = targetMode == 1
     val editingColor = if (isCanvasMode) canvasBackgroundColor else activeColorArgb
 
-    val hsvInit = remember { FloatArray(3) }
-    var hue by remember { mutableFloatStateOf(0f) }
-    var sat by remember { mutableFloatStateOf(1f) }
-    var value by remember { mutableFloatStateOf(1f) }
+    val initialHsv = remember {
+        FloatArray(3).also { AndroidColor.colorToHSV(editingColor, it) }
+    }
+    var hue by remember { mutableFloatStateOf(if (initialHsv[1] > 0.01f) initialHsv[0] else 0f) }
+    var sat by remember { mutableFloatStateOf(initialHsv[1]) }
+    var value by remember { mutableFloatStateOf(initialHsv[2]) }
+    var lastEmittedArgb by remember { mutableIntStateOf(editingColor) }
 
     LaunchedEffect(editingColor) {
-        AndroidColor.colorToHSV(editingColor, hsvInit)
-        if (hsvInit[1] > 0.01f) hue = hsvInit[0]
-        sat = hsvInit[1]
-        value = hsvInit[2]
+        if (editingColor != lastEmittedArgb) {
+            lastEmittedArgb = editingColor
+            val hsvTmp = FloatArray(3)
+            AndroidColor.colorToHSV(editingColor, hsvTmp)
+            if (hsvTmp[1] > 0.01f) {
+                hue = hsvTmp[0]
+            }
+            sat = hsvTmp[1]
+            value = hsvTmp[2]
+        }
     }
 
     val canvasQuickPresets = remember(s) {
@@ -253,10 +262,14 @@ fun ColorPanel(
                 saturation = sat,
                 value = value,
                 onColorChanged = { h, satVal, vVal, isFinal ->
-                    hue = h
-                    sat = satVal
-                    value = vVal
-                    val argb = AndroidColor.HSVToColor(floatArrayOf(h, satVal, vVal))
+                    val safeH = (((h % 360f) + 360f) % 360f).coerceIn(0f, 359.999f)
+                    val safeS = satVal.coerceIn(0f, 1f)
+                    val safeV = vVal.coerceIn(0f, 1f)
+                    hue = safeH
+                    sat = safeS
+                    value = safeV
+                    val argb = AndroidColor.HSVToColor(floatArrayOf(safeH, safeS, safeV))
+                    lastEmittedArgb = argb
                     if (isCanvasMode) {
                         onSelectCanvasBackground(argb, false, isFinal)
                     } else {
@@ -338,78 +351,81 @@ private fun HueRingSvPicker(
             Color(0xFF00FFFF), Color(0xFF0000FF), Color(0xFFFF00FF), Color(0xFFFF0000)
         )
     }
-    var dragTarget by remember { mutableIntStateOf(DragTarget.NONE.ordinal) }
+    val latestHue by rememberUpdatedState(hue)
+    val latestSat by rememberUpdatedState(saturation)
+    val latestVal by rememberUpdatedState(value)
+    val latestOnColorChanged by rememberUpdatedState(onColorChanged)
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(
             modifier = Modifier
                 .size(236.dp)
-                .pointerInput(hue, saturation, value) {
-                    detectTapGestures { offset ->
-                        val cx = size.width * 0.5f
-                        val cy = size.height * 0.5f
-                        val outerR = minOf(size.width, size.height) * 0.48f
-                        val ringWidth = outerR * 0.19f
-                        val innerR = outerR - ringWidth
-                        val halfBox = innerR * 0.65f
-                        val dist = hypot((offset.x - cx).toDouble(), (offset.y - cy).toDouble()).toFloat()
-
-                        if (dist >= innerR - 8f && dist <= outerR + 12f) {
-                            val angle = ((Math.toDegrees(atan2((offset.y - cy).toDouble(), (offset.x - cx).toDouble())).toFloat()) + 360f) % 360f
-                            onColorChanged(angle, saturation, value, true)
-                        } else {
-                            val sx = ((offset.x - (cx - halfBox)) / (halfBox * 2f)).coerceIn(0f, 1f)
-                            val vy = 1f - ((offset.y - (cy - halfBox)) / (halfBox * 2f)).coerceIn(0f, 1f)
-                            onColorChanged(hue, sx, vy, true)
-                        }
-                    }
-                }
                 .pointerInput(Unit) {
-                    var currentH = hue
-                    var currentS = saturation
-                    var currentV = value
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            currentH = hue
-                            currentS = saturation
-                            currentV = value
-                            val cx = size.width * 0.5f
-                            val cy = size.height * 0.5f
-                            val outerR = minOf(size.width, size.height) * 0.48f
-                            val ringWidth = outerR * 0.19f
-                            val innerR = outerR - ringWidth
-                            val dist = hypot((offset.x - cx).toDouble(), (offset.y - cy).toDouble()).toFloat()
-                            dragTarget = if (dist >= innerR - 6f) DragTarget.HUE_RING.ordinal else DragTarget.SV_BOX.ordinal
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            val offset = change.position
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+
                             val cx = size.width * 0.5f
                             val cy = size.height * 0.5f
                             val outerR = minOf(size.width, size.height) * 0.48f
                             val ringWidth = outerR * 0.19f
                             val innerR = outerR - ringWidth
                             val halfBox = innerR * 0.65f
+                            val boxPad = 8.dp.toPx()
 
-                            if (dragTarget == DragTarget.HUE_RING.ordinal) {
-                                currentH = ((Math.toDegrees(atan2((offset.y - cy).toDouble(), (offset.x - cx).toDouble())).toFloat()) + 360f) % 360f
-                                onColorChanged(currentH, currentS, currentV, false)
-                            } else if (dragTarget == DragTarget.SV_BOX.ordinal) {
-                                currentS = ((offset.x - (cx - halfBox)) / (halfBox * 2f)).coerceIn(0f, 1f)
-                                currentV = 1f - ((offset.y - (cy - halfBox)) / (halfBox * 2f)).coerceIn(0f, 1f)
-                                onColorChanged(currentH, currentS, currentV, false)
+                            val inBox = down.position.x in (cx - halfBox - boxPad)..(cx + halfBox + boxPad) &&
+                                down.position.y in (cy - halfBox - boxPad)..(cy + halfBox + boxPad)
+                            val dist = hypot((down.position.x - cx).toDouble(), (down.position.y - cy).toDouble()).toFloat()
+                            val target = if (!inBox && dist >= innerR - 6.dp.toPx()) {
+                                DragTarget.HUE_RING
+                            } else {
+                                DragTarget.SV_BOX
                             }
-                        },
-                        onDragEnd = {
-                            if (dragTarget != DragTarget.NONE.ordinal) {
-                                onColorChanged(currentH, currentS, currentV, true)
-                                dragTarget = DragTarget.NONE.ordinal
+
+                            var currentH = latestHue
+                            var currentS = latestSat
+                            var currentV = latestVal
+
+                            fun emitFromPos(pos: Offset, isFinal: Boolean) {
+                                if (target == DragTarget.HUE_RING) {
+                                    val rawDeg = Math.toDegrees(
+                                        atan2((pos.y - cy).toDouble(), (pos.x - cx).toDouble())
+                                    ).toFloat()
+                                    currentH = (((rawDeg % 360f) + 360f) % 360f).coerceIn(0f, 359.999f)
+                                } else {
+                                    currentS = ((pos.x - (cx - halfBox)) / (halfBox * 2f)).coerceIn(0f, 1f)
+                                    currentV = (1f - (pos.y - (cy - halfBox)) / (halfBox * 2f)).coerceIn(0f, 1f)
+                                }
+                                latestOnColorChanged(currentH, currentS, currentV, isFinal)
                             }
-                        },
-                        onDragCancel = {
-                            dragTarget = DragTarget.NONE.ordinal
+
+                            emitFromPos(down.position, isFinal = false)
+
+                            var lastPos = down.position
+                            var wasCancelled = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val active = event.changes.firstOrNull { it.id == down.id }
+                                if (active == null || !active.pressed) {
+                                    if (active != null && !active.isConsumed) {
+                                        active.consume()
+                                    }
+                                    break
+                                }
+                                if (active.isConsumed) {
+                                    wasCancelled = true
+                                    break
+                                }
+                                active.consume()
+                                lastPos = active.position
+                                emitFromPos(lastPos, isFinal = false)
+                            }
+                            if (!wasCancelled) {
+                                emitFromPos(lastPos, isFinal = true)
+                            }
                         }
-                    )
+                    }
                 }
         ) {
             val cx = size.width * 0.5f

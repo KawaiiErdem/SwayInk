@@ -25,6 +25,7 @@ import com.swayink.studio.core.engine.ProjectDocument
 import com.swayink.studio.core.engine.RadialMenuSlotAction
 import com.swayink.studio.core.engine.RadialMenuTriggerMode
 import com.swayink.studio.core.engine.SPenSettings
+import com.swayink.studio.core.engine.SavedBrushPreset
 import com.swayink.studio.core.engine.Stroke
 import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.core.engine.StylusButtonAction
@@ -155,6 +156,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private var autosaveJob: Job? = null
+    private var settingsSaveJob: Job? = null
     private var exportJob: Job? = null
     private var pivotPreDragDoc: ProjectDocument? = null
     private var imagePreDragDoc: ProjectDocument? = null
@@ -171,17 +173,59 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val settings = settingsRepo.load()
             val doc = projectRepo.loadProject(projectId) ?: ProjectDocument(id = projectId)
-            val initColor = if (!doc.transparentBackground && isDarkColor(doc.backgroundColor)) {
+
+            for (spec in BrushCatalog.all) {
+                val saved = settings.brushPresets[spec.type]
+                perBrushSettings[spec.type] = if (saved != null) {
+                    BrushPresetState(
+                        size = saved.size.coerceIn(spec.minSize, spec.maxSize),
+                        opacity = saved.opacity.coerceIn(0.05f, 1f),
+                        wiggleIntensity = saved.wiggleIntensity.coerceIn(0f, 3f),
+                        animSpeed = saved.animSpeed.coerceIn(0.25f, 3f),
+                        stabilization = saved.stabilization.coerceIn(0f, 0.9f)
+                    )
+                } else {
+                    BrushPresetState(
+                        size = spec.defaultSize,
+                        opacity = spec.defaultOpacity,
+                        wiggleIntensity = 1f,
+                        animSpeed = 1f,
+                        stabilization = spec.defaultStabilization
+                    )
+                }
+            }
+
+            val restoredBrush = settings.lastSelectedBrush
+            val restoredDrawBrush = if (BrushCatalog.spec(settings.lastDrawBrush).isEraser) {
+                BrushType.WIGGLE_INK
+            } else {
+                settings.lastDrawBrush
+            }
+            val restoredSpec = BrushCatalog.spec(restoredBrush)
+            val restoredPreset = perBrushSettings[restoredBrush]!!
+            val restoredTool = if (restoredSpec.isEraser) ActiveTool.ERASER else ActiveTool.BRUSH
+            val defaultContrastColor = if (!doc.transparentBackground && isDarkColor(doc.backgroundColor)) {
                 0xFFF3F1EC.toInt()
             } else {
                 0xFF1A1A1D.toInt()
             }
+            val restoredColor = settings.savedActiveColorArgb ?: defaultContrastColor
+
             _uiState.update {
                 it.copy(
                     isLoaded = true,
                     document = doc,
                     spenSettings = settings,
-                    activeColorArgb = initColor,
+                    activeTool = restoredTool,
+                    activeBrushType = restoredBrush,
+                    lastDrawBrushType = restoredDrawBrush,
+                    brushSize = restoredPreset.size,
+                    brushOpacity = restoredPreset.opacity,
+                    wiggleIntensity = restoredPreset.wiggleIntensity,
+                    animSpeed = restoredPreset.animSpeed,
+                    stabilization = restoredPreset.stabilization,
+                    activeColorArgb = restoredColor,
+                    recentColors = if (settings.savedRecentColors.isNotEmpty()) settings.savedRecentColors else it.recentColors,
                     canUndo = false,
                     canRedo = false,
                     isPlaying = true,
@@ -237,13 +281,51 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun buildSettingsWithBrushMemory(baseSettings: SPenSettings, state: EditorUiState): SPenSettings {
+        val savedMap = HashMap<BrushType, SavedBrushPreset>(perBrushSettings.size)
+        for ((type, preset) in perBrushSettings) {
+            savedMap[type] = SavedBrushPreset(
+                size = preset.size,
+                opacity = preset.opacity,
+                wiggleIntensity = preset.wiggleIntensity,
+                animSpeed = preset.animSpeed,
+                stabilization = preset.stabilization
+            )
+        }
+        return baseSettings.copy(
+            lastSelectedBrush = state.activeBrushType,
+            lastDrawBrush = state.lastDrawBrushType,
+            brushPresets = savedMap,
+            savedRecentColors = state.recentColors,
+            savedActiveColorArgb = state.activeColorArgb
+        )
+    }
+
+    private fun scheduleSettingsSave(immediate: Boolean = false) {
+        val state = _uiState.value
+        if (!state.isLoaded) return
+        val merged = buildSettingsWithBrushMemory(state.spenSettings, state)
+        _uiState.update { it.copy(spenSettings = merged) }
+        settingsSaveJob?.cancel()
+        settingsSaveJob = viewModelScope.launch {
+            if (!immediate) {
+                delay(300L)
+            }
+            settingsRepo.save(merged)
+        }
+    }
+
     fun flushSaveImmediate(onComplete: (() -> Unit)? = null) {
         autosaveJob?.cancel()
+        settingsSaveJob?.cancel()
         if (!_uiState.value.isLoaded) {
             onComplete?.invoke()
             return
         }
+        val mergedSettings = buildSettingsWithBrushMemory(_uiState.value.spenSettings, _uiState.value)
+        _uiState.update { it.copy(spenSettings = mergedSettings) }
         viewModelScope.launch(NonCancellable) {
+            settingsRepo.save(mergedSettings)
             persistNow()
             onComplete?.invoke()
         }
@@ -355,6 +437,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+        if (tool == ActiveTool.BRUSH || tool == ActiveTool.ERASER) {
+            scheduleSettingsSave(immediate = true)
+        }
     }
 
     fun selectBrush(brushType: BrushType) {
@@ -373,6 +458,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 isPivotEditMode = false
             )
         }
+        scheduleSettingsSave(immediate = true)
     }
 
     fun updateBrushSize(size: Float) {
@@ -381,6 +467,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val type = _uiState.value.activeBrushType
         perBrushSettings[type] = perBrushSettings[type]!!.copy(size = clamped)
         _uiState.update { it.copy(brushSize = clamped) }
+        scheduleSettingsSave(immediate = false)
     }
 
     fun updateBrushOpacity(opacity: Float) {
@@ -388,6 +475,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val type = _uiState.value.activeBrushType
         perBrushSettings[type] = perBrushSettings[type]!!.copy(opacity = clamped)
         _uiState.update { it.copy(brushOpacity = clamped) }
+        scheduleSettingsSave(immediate = false)
     }
 
     fun updateBrushWiggle(wiggle: Float) {
@@ -395,6 +483,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val type = _uiState.value.activeBrushType
         perBrushSettings[type] = perBrushSettings[type]!!.copy(wiggleIntensity = clamped)
         _uiState.update { it.copy(wiggleIntensity = clamped) }
+        scheduleSettingsSave(immediate = false)
     }
 
     fun updateBrushAnimSpeed(speed: Float) {
@@ -402,6 +491,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val type = _uiState.value.activeBrushType
         perBrushSettings[type] = perBrushSettings[type]!!.copy(animSpeed = clamped)
         _uiState.update { it.copy(animSpeed = clamped) }
+        scheduleSettingsSave(immediate = false)
     }
 
     fun updateStabilization(stab: Float) {
@@ -409,6 +499,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val type = _uiState.value.activeBrushType
         perBrushSettings[type] = perBrushSettings[type]!!.copy(stabilization = clamped)
         _uiState.update { it.copy(stabilization = clamped) }
+        scheduleSettingsSave(immediate = false)
     }
 
     fun selectColor(argb: Int, recordInRecent: Boolean = true) {
@@ -423,6 +514,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 recentColors = updatedRecent
             )
         }
+        scheduleSettingsSave(immediate = recordInRecent)
     }
 
     fun onColorSampled(argb: Int, isFinal: Boolean) {
@@ -1180,9 +1272,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateSPenSettings(updated: SPenSettings) {
-        _uiState.update { it.copy(spenSettings = updated) }
+        val merged = buildSettingsWithBrushMemory(updated, _uiState.value)
+        _uiState.update { it.copy(spenSettings = merged) }
+        settingsSaveJob?.cancel()
         viewModelScope.launch {
-            settingsRepo.save(updated)
+            settingsRepo.save(merged)
         }
     }
 

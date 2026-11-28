@@ -71,6 +71,15 @@ enum class StudioThemePreset(val displayName: String, val previewHex: Long) {
 }
 
 @Serializable
+data class SavedBrushPreset(
+    val size: Float,
+    val opacity: Float,
+    val wiggleIntensity: Float = 1f,
+    val animSpeed: Float = 1f,
+    val stabilization: Float = 0.35f
+)
+
+@Serializable
 data class SPenSettings(
     val stylusOnlyDrawing: Boolean = true,
     val inputDrawMode: InputDrawMode = InputDrawMode.AUTO_SMART,
@@ -97,7 +106,12 @@ data class SPenSettings(
     val smartButtonTapRadialMenu: Boolean = true,
     val fingerLongPressRadialMenu: Boolean = true,
     val language: AppLanguage = AppLanguage.TR,
-    val updateRepoSlug: String = DEFAULT_UPDATE_REPO
+    val updateRepoSlug: String = DEFAULT_UPDATE_REPO,
+    val lastSelectedBrush: BrushType = BrushType.WIGGLE_INK,
+    val lastDrawBrush: BrushType = BrushType.WIGGLE_INK,
+    val brushPresets: Map<BrushType, SavedBrushPreset> = emptyMap(),
+    val savedRecentColors: List<Int> = emptyList(),
+    val savedActiveColorArgb: Int? = null
 ) {
     companion object {
         const val DEFAULT_UPDATE_REPO = "KawaiiErdem/SwayInk"
