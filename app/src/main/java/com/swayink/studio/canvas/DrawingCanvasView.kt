@@ -16,6 +16,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import androidx.input.motionprediction.MotionEventPredictor
+import com.swayink.studio.core.engine.AdaptiveLayoutClassifier
 import com.swayink.studio.core.engine.BrushCatalog
 import com.swayink.studio.core.engine.BrushType
 import com.swayink.studio.core.engine.InputDrawMode
@@ -336,14 +337,19 @@ class DrawingCanvasView(
         if (width <= 0 || height <= 0) return
         val cw = document.canvasWidth.toFloat().coerceAtLeast(1f)
         val ch = document.canvasHeight.toFloat().coerceAtLeast(1f)
-        val pad = resources.displayMetrics.density * 56f
-        val availW = (width - pad * 2f).coerceAtLeast(120f)
-        val availH = (height - pad * 2f).coerceAtLeast(120f)
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val insets = AdaptiveLayoutClassifier.computeCanvasFitPaddingDp(width / density, height / density)
+        val leftPx = insets.leftDp * density
+        val topPx = insets.topDp * density
+        val rightPx = insets.rightDp * density
+        val bottomPx = insets.bottomDp * density
+        val availW = (width - leftPx - rightPx).coerceAtLeast(120f)
+        val availH = (height - topPx - bottomPx).coerceAtLeast(120f)
 
         zoomScale = minOf(availW / cw, availH / ch).coerceIn(0.15f, 10f)
         rotationDeg = 0f
-        panX = (width - cw * zoomScale) * 0.5f
-        panY = (height - ch * zoomScale) * 0.5f
+        panX = leftPx + (availW - cw * zoomScale) * 0.5f
+        panY = topPx + (availH - ch * zoomScale) * 0.5f
         hasInitializedViewport = true
         updateMatrices()
         onViewportChanged?.invoke(zoomScale)
@@ -367,8 +373,12 @@ class DrawingCanvasView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (!hasInitializedViewport && w > 0 && h > 0) {
-            fitCanvasToView()
+        if (w > 0 && h > 0) {
+            if (!hasInitializedViewport) {
+                fitCanvasToView()
+            } else if (oldw > 0 && oldh > 0 && (((oldw < oldh) != (w < h)) || abs(w - oldw) > oldw * 0.25f)) {
+                fitCanvasToView()
+            }
         }
     }
 

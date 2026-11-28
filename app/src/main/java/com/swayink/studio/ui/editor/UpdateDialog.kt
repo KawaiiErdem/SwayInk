@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,7 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.swayink.studio.i18n.LocalStrings
+import com.swayink.studio.ui.theme.LocalStudioLayout
 import com.swayink.studio.ui.theme.LocalStudioSemanticColors
 import com.swayink.studio.ui.theme.StudioSurfaceButton
 import com.swayink.studio.update.InstallLaunchResult
@@ -69,18 +72,28 @@ fun UpdateDialog(
     val semantic = LocalStudioSemanticColors.current
     val s = LocalStrings.current
     val context = LocalContext.current
+    val layout = LocalStudioLayout.current
 
     var repoInput by remember(repoSlug) { mutableStateOf(repoSlug) }
     var permissionNeededPrompt by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            modifier = Modifier.width(480.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 480.dp)
+                .heightIn(max = (layout.heightDp * 0.92f).dp)
+                .padding(if (layout.isPhone) 12.dp else 20.dp),
             shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerLow
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
+                modifier = Modifier
+                    .padding(if (layout.isPhone) 16.dp else 22.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
@@ -204,31 +217,61 @@ fun UpdateDialog(
                                         )
                                     }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (updateState.apkDownloadUrl != null) {
-                                        Button(
-                                            onClick = { onDownloadAndInstall(updateState) },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = cs.primary,
-                                                contentColor = cs.onPrimary
-                                            ),
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(Icons.Outlined.Download, null, modifier = Modifier.size(17.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(s.downloadInstallBtn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                if (layout.isCompactWidth) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (updateState.apkDownloadUrl != null) {
+                                            Button(
+                                                onClick = { onDownloadAndInstall(updateState) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = cs.primary,
+                                                    contentColor = cs.onPrimary
+                                                ),
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Icon(Icons.Outlined.Download, null, modifier = Modifier.size(17.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(s.downloadInstallBtn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
                                         }
+                                        StudioSurfaceButton(
+                                            onClick = {
+                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateState.htmlUrl))
+                                                context.startActivity(intent)
+                                            },
+                                            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                                            label = s.openReleasePageBtn,
+                                            height = 40.dp,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
                                     }
-                                    StudioSurfaceButton(
-                                        onClick = {
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateState.htmlUrl))
-                                            context.startActivity(intent)
-                                        },
-                                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                                        label = s.openReleasePageBtn,
-                                        height = 40.dp
-                                    )
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (updateState.apkDownloadUrl != null) {
+                                            Button(
+                                                onClick = { onDownloadAndInstall(updateState) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = cs.primary,
+                                                    contentColor = cs.onPrimary
+                                                ),
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(Icons.Outlined.Download, null, modifier = Modifier.size(17.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(s.downloadInstallBtn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        StudioSurfaceButton(
+                                            onClick = {
+                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateState.htmlUrl))
+                                                context.startActivity(intent)
+                                            },
+                                            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                                            label = s.openReleasePageBtn,
+                                            height = 40.dp
+                                        )
+                                    }
                                 }
                             }
                         }

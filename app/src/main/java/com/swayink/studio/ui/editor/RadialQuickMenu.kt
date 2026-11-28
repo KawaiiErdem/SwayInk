@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.swayink.studio.core.engine.RadialMenuSlotAction
 import com.swayink.studio.i18n.LocalStrings
+import com.swayink.studio.ui.theme.LocalStudioLayout
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -83,6 +84,7 @@ fun RadialQuickMenu(
 
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(hoveredSlotIndex) {
         if (hoveredSlotIndex >= 0 && hapticsEnabled) {
@@ -103,9 +105,14 @@ fun RadialQuickMenu(
     )
 
     val density = LocalDensity.current
-    val outerRadiusPx = with(density) { 142.dp.toPx() }
-    val innerRadiusPx = with(density) { 42.dp.toPx() }
-    val itemOrbitPx = with(density) { 94.dp.toPx() }
+    val outerRadiusPx = with(density) { layout.radialOuterRadiusDp.dp.toPx() }
+    val innerRadiusPx = with(density) { layout.radialInnerRadiusDp.dp.toPx() }
+    val itemOrbitPx = with(density) { layout.radialItemOrbitDp.dp.toPx() }
+    val wheelSizeDp = layout.radialWheelSizeDp.dp
+    val slotSize = if (layout.isPhone) 52.dp else 62.dp
+    val centerSize = if (layout.isPhone) 58.dp else 72.dp
+    val iconSize = if (layout.isPhone) 19.dp else 22.dp
+    val labelSize = if (layout.isPhone) 9.sp else 10.sp
 
     BoxWithConstraints(
         modifier = modifier
@@ -122,7 +129,6 @@ fun RadialQuickMenu(
         val clampedCx = anchorX.coerceIn(marginPx, (maxW - marginPx).coerceAtLeast(marginPx))
         val clampedCy = anchorY.coerceIn(marginPx, (maxH - marginPx).coerceAtLeast(marginPx))
 
-        val wheelSizeDp = 300.dp
         val halfWheelPx = with(density) { (wheelSizeDp / 2).toPx() }
 
         Box(
@@ -193,7 +199,7 @@ fun RadialQuickMenu(
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(72.dp)
+                    .size(centerSize)
                     .clip(CircleShape)
                     .background(cs.surfaceContainerHighest)
                     .clickable(onClick = onDismiss),
@@ -202,14 +208,14 @@ fun RadialQuickMenu(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(if (layout.isPhone) 18.dp else 22.dp)
                             .clip(CircleShape)
                             .background(Color(activeColorArgb))
                     )
                     Text(
                         text = s.close,
                         color = cs.onSurfaceVariant,
-                        fontSize = 9.sp,
+                        fontSize = if (layout.isPhone) 8.sp else 9.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 4.dp)
                     )
@@ -220,7 +226,7 @@ fun RadialQuickMenu(
                 val angleRad = ((-90f + idx * stepDeg) * PI / 180.0).toFloat()
                 val slotX = halfWheelPx + cos(angleRad) * itemOrbitPx
                 val slotY = halfWheelPx + sin(angleRad) * itemOrbitPx
-                val slotHalfPx = with(density) { 31.dp.toPx() }
+                val slotHalfPx = with(density) { (slotSize / 2).toPx() }
                 val isHovered = idx == hoveredSlotIndex
 
                 Box(
@@ -231,7 +237,7 @@ fun RadialQuickMenu(
                                 (slotY - slotHalfPx).roundToInt()
                             )
                         }
-                        .size(62.dp)
+                        .size(slotSize)
                         .clip(CircleShape)
                         .clickable {
                             if (hapticsEnabled) {
@@ -246,12 +252,12 @@ fun RadialQuickMenu(
                             imageVector = slotIcon(slot, isPlaying),
                             contentDescription = s.radialSlot(slot),
                             tint = if (isHovered) cs.onPrimaryContainer else cs.onSurface,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(iconSize)
                         )
                         Text(
                             text = if (slot == RadialMenuSlotAction.PLAY_PAUSE && isPlaying) s.stopBtn else s.radialSlotShort(slot),
                             color = if (isHovered) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                            fontSize = 10.sp,
+                            fontSize = labelSize,
                             fontWeight = if (isHovered) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

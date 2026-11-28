@@ -10,11 +10,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -34,12 +38,14 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -48,7 +54,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.swayink.studio.core.engine.AdaptiveLayoutClassifier
 import com.swayink.studio.core.engine.AppLanguage
+import com.swayink.studio.core.engine.StudioLayoutMetrics
 import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.i18n.LocalStrings
 import com.swayink.studio.i18n.stringsFor
@@ -65,6 +74,10 @@ val LocalStudioSemanticColors = staticCompositionLocalOf {
         warning = Color(0xFFF2C172),
         isDark = true
     )
+}
+
+val LocalStudioLayout = staticCompositionLocalOf<StudioLayoutMetrics> {
+    AdaptiveLayoutClassifier.classify(1280, 800)
 }
 
 val TabularLabelStyle: TextStyle
@@ -84,6 +97,10 @@ fun SwayInkTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val layoutMetrics = remember(config.screenWidthDp, config.screenHeightDp) {
+        AdaptiveLayoutClassifier.classify(config.screenWidthDp, config.screenHeightDp)
+    }
     val scheme = when {
         preset == StudioThemePreset.SISTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -108,6 +125,7 @@ fun SwayInkTheme(
 
     CompositionLocalProvider(
         LocalStudioSemanticColors provides semantic,
+        LocalStudioLayout provides layoutMetrics,
         LocalStrings provides stringsFor(language)
     ) {
         MaterialTheme(
@@ -696,14 +714,24 @@ fun ThemePickerDialog(
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
-    Dialog(onDismissRequest = onDismiss) {
+    val layout = LocalStudioLayout.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            modifier = Modifier.width(460.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .heightIn(max = (layout.heightDp * 0.92f).dp)
+                .padding(if (layout.isPhone) 12.dp else 20.dp),
             shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerLow
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
+                modifier = Modifier
+                    .padding(if (layout.isPhone) 16.dp else 22.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Row(
@@ -842,14 +870,24 @@ fun LanguagePickerDialog(
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
-    Dialog(onDismissRequest = onDismiss) {
+    val layout = LocalStudioLayout.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            modifier = Modifier.width(380.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .heightIn(max = (layout.heightDp * 0.92f).dp)
+                .padding(if (layout.isPhone) 12.dp else 20.dp),
             shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerLow
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
+                modifier = Modifier
+                    .padding(if (layout.isPhone) 16.dp else 22.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(

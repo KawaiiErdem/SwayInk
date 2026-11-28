@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,8 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Add
@@ -71,6 +74,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.swayink.studio.BuildConfig
@@ -85,6 +89,7 @@ import com.swayink.studio.ui.editor.UpdateDialog
 import com.swayink.studio.ui.state.GallerySortOrder
 import com.swayink.studio.ui.state.GalleryUiState
 import com.swayink.studio.ui.theme.LanguagePickerDialog
+import com.swayink.studio.ui.theme.LocalStudioLayout
 import com.swayink.studio.ui.theme.LocalStudioSemanticColors
 import com.swayink.studio.ui.theme.StudioBadge
 import com.swayink.studio.ui.theme.StudioSurfaceButton
@@ -118,6 +123,7 @@ fun GalleryScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
 
     var showNewCanvasDialog by remember { mutableStateOf(false) }
     var showSPenDialog by remember { mutableStateOf(false) }
@@ -126,7 +132,6 @@ fun GalleryScreen(
     var showUpdateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ProjectSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProjectSummary?>(null) }
-    var sortMenuExpanded by remember { mutableStateOf(false) }
 
     val sortLabel = when (state.sortOrder) {
         GallerySortOrder.UPDATED -> s.sortUpdated
@@ -134,218 +139,447 @@ fun GalleryScreen(
         GallerySortOrder.CREATED -> s.sortCreated
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(cs.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
-        Surface(
-            color = cs.surfaceContainerLow,
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            shape = RoundedCornerShape(24.dp)
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
+            when {
+                layout.isCompactWidth -> {
+                    Surface(
+                        color = cs.surfaceContainerLow,
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(cs.primaryContainer),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(22.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Draw,
-                            contentDescription = s.appTitle,
-                            tint = cs.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = s.appTitle,
-                            color = cs.onSurface,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = s.worksCount(state.projects.size),
-                            style = TabularLabelStyle.copy(fontSize = 11.sp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.weight(0.12f))
-
-                OutlinedTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchChange,
-                    singleLine = true,
-                    placeholder = {
-                        Text(s.searchHint, color = cs.onSurfaceVariant.copy(alpha = 0.7f), fontSize = 13.sp)
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Outlined.Search,
-                            contentDescription = null,
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedContainerColor = cs.surfaceContainerHigh,
-                        unfocusedContainerColor = cs.surfaceContainerHigh,
-                        focusedTextColor = cs.onSurface,
-                        unfocusedTextColor = cs.onSurface,
-                        cursorColor = cs.primary
-                    ),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                )
-
-                Box {
-                    StudioSurfaceButton(
-                        onClick = { sortMenuExpanded = true },
-                        icon = Icons.AutoMirrored.Outlined.Sort,
-                        label = sortLabel,
-                        height = 42.dp
-                    )
-                    DropdownMenu(
-                        expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false },
-                        containerColor = cs.surfaceContainerHighest
-                    ) {
-                        GallerySortOrder.entries.forEach { order ->
-                            val label = when (order) {
-                                GallerySortOrder.UPDATED -> s.sortUpdated
-                                GallerySortOrder.NAME -> s.sortName
-                                GallerySortOrder.CREATED -> s.sortCreated
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                GalleryBrandHeader(
+                                    title = s.appTitle,
+                                    worksText = s.worksCount(state.projects.size),
+                                    compact = true
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                StudioSurfaceButton(
+                                    onClick = { showLanguageDialog = true },
+                                    icon = Icons.Outlined.Language,
+                                    label = state.spenSettings.language.code.uppercase(),
+                                    height = 36.dp,
+                                    contentPaddingHorizontal = 8.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showThemeDialog = true },
+                                    icon = Icons.Outlined.Palette,
+                                    height = 36.dp,
+                                    contentPaddingHorizontal = 9.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showUpdateDialog = true },
+                                    selected = state.updateState is UpdateUiState.Available,
+                                    icon = Icons.Outlined.SystemUpdate,
+                                    height = 36.dp,
+                                    contentPaddingHorizontal = 9.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showSPenDialog = true },
+                                    icon = Icons.Outlined.Tune,
+                                    height = 36.dp,
+                                    contentPaddingHorizontal = 9.dp
+                                )
                             }
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        label,
-                                        color = if (order == state.sortOrder) cs.primary else cs.onSurface,
-                                        fontSize = 13.sp
-                                    )
-                                },
-                                onClick = {
-                                    sortMenuExpanded = false
-                                    onSortChange(order)
-                                }
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GallerySearchField(
+                                    query = state.searchQuery,
+                                    onSearchChange = onSearchChange,
+                                    hint = s.searchHint,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                )
+                                GallerySortButton(
+                                    sortOrder = state.sortOrder,
+                                    onSortChange = onSortChange,
+                                    label = null,
+                                    height = 38.dp,
+                                    contentPaddingHorizontal = 10.dp
+                                )
+                            }
                         }
                     }
                 }
 
-                StudioSurfaceButton(
-                    onClick = { showLanguageDialog = true },
-                    icon = Icons.Outlined.Language,
-                    label = state.spenSettings.language.code.uppercase(),
-                    height = 42.dp
-                )
+                layout.isPhoneLandscape -> {
+                    Surface(
+                        color = cs.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GalleryBrandHeader(
+                                title = s.appTitle,
+                                worksText = null,
+                                compact = true
+                            )
+                            GallerySearchField(
+                                query = state.searchQuery,
+                                onSearchChange = onSearchChange,
+                                hint = s.searchHint,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                            )
+                            GallerySortButton(
+                                sortOrder = state.sortOrder,
+                                onSortChange = onSortChange,
+                                label = null,
+                                height = 36.dp,
+                                contentPaddingHorizontal = 9.dp
+                            )
+                            StudioSurfaceButton(
+                                onClick = { showLanguageDialog = true },
+                                icon = Icons.Outlined.Language,
+                                label = state.spenSettings.language.code.uppercase(),
+                                height = 36.dp,
+                                contentPaddingHorizontal = 8.dp
+                            )
+                            StudioSurfaceButton(
+                                onClick = { showThemeDialog = true },
+                                icon = Icons.Outlined.Palette,
+                                height = 36.dp,
+                                contentPaddingHorizontal = 9.dp
+                            )
+                            StudioSurfaceButton(
+                                onClick = { showUpdateDialog = true },
+                                selected = state.updateState is UpdateUiState.Available,
+                                icon = Icons.Outlined.SystemUpdate,
+                                height = 36.dp,
+                                contentPaddingHorizontal = 9.dp
+                            )
+                            StudioSurfaceButton(
+                                onClick = { showSPenDialog = true },
+                                icon = Icons.Outlined.Tune,
+                                height = 36.dp,
+                                contentPaddingHorizontal = 9.dp
+                            )
+                            Button(
+                                onClick = { showNewCanvasDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = cs.primary,
+                                    contentColor = cs.onPrimary
+                                ),
+                                shape = RoundedCornerShape(18.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    s.newDrawing,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
 
-                StudioSurfaceButton(
-                    onClick = { showThemeDialog = true },
-                    icon = Icons.Outlined.Palette,
-                    label = s.themeName(state.spenSettings.themePreset),
-                    height = 42.dp
-                )
+                layout.isNarrowHeader -> {
+                    Surface(
+                        color = cs.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        shape = RoundedCornerShape(24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GalleryBrandHeader(
+                                    title = s.appTitle,
+                                    worksText = s.worksCount(state.projects.size),
+                                    compact = false
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                StudioSurfaceButton(
+                                    onClick = { showLanguageDialog = true },
+                                    icon = Icons.Outlined.Language,
+                                    label = state.spenSettings.language.code.uppercase(),
+                                    height = 40.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showThemeDialog = true },
+                                    icon = Icons.Outlined.Palette,
+                                    height = 40.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showUpdateDialog = true },
+                                    selected = state.updateState is UpdateUiState.Available,
+                                    icon = Icons.Outlined.SystemUpdate,
+                                    height = 40.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showSPenDialog = true },
+                                    icon = Icons.Outlined.Tune,
+                                    height = 40.dp
+                                )
+                                Button(
+                                    onClick = { showNewCanvasDialog = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = cs.primary,
+                                        contentColor = cs.onPrimary
+                                    ),
+                                    shape = RoundedCornerShape(20.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier.height(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(s.newDrawing, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GallerySearchField(
+                                    query = state.searchQuery,
+                                    onSearchChange = onSearchChange,
+                                    hint = s.searchHint,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                )
+                                GallerySortButton(
+                                    sortOrder = state.sortOrder,
+                                    onSortChange = onSortChange,
+                                    label = sortLabel,
+                                    height = 42.dp,
+                                    contentPaddingHorizontal = 12.dp
+                                )
+                            }
+                        }
+                    }
+                }
 
-                StudioSurfaceButton(
-                    onClick = { showUpdateDialog = true },
-                    selected = state.updateState is UpdateUiState.Available,
-                    icon = Icons.Outlined.SystemUpdate,
-                    height = 42.dp
-                )
+                else -> {
+                    Surface(
+                        color = cs.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        shape = RoundedCornerShape(24.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GalleryBrandHeader(
+                                title = s.appTitle,
+                                worksText = s.worksCount(state.projects.size),
+                                compact = false
+                            )
 
-                StudioSurfaceButton(
-                    onClick = { showSPenDialog = true },
-                    icon = Icons.Outlined.Tune,
-                    height = 42.dp
-                )
+                            Spacer(modifier = Modifier.weight(0.12f))
 
-                Button(
-                    onClick = { showNewCanvasDialog = true },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = cs.primary,
-                        contentColor = cs.onPrimary
-                    ),
-                    shape = RoundedCornerShape(20.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    modifier = Modifier.height(42.dp)
+                            GallerySearchField(
+                                query = state.searchQuery,
+                                onSearchChange = onSearchChange,
+                                hint = s.searchHint,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            )
+
+                            GallerySortButton(
+                                sortOrder = state.sortOrder,
+                                onSortChange = onSortChange,
+                                label = sortLabel,
+                                height = 42.dp,
+                                contentPaddingHorizontal = 12.dp
+                            )
+
+                            StudioSurfaceButton(
+                                onClick = { showLanguageDialog = true },
+                                icon = Icons.Outlined.Language,
+                                label = state.spenSettings.language.code.uppercase(),
+                                height = 42.dp
+                            )
+
+                            StudioSurfaceButton(
+                                onClick = { showThemeDialog = true },
+                                icon = Icons.Outlined.Palette,
+                                label = s.themeName(state.spenSettings.themePreset),
+                                height = 42.dp
+                            )
+
+                            StudioSurfaceButton(
+                                onClick = { showUpdateDialog = true },
+                                selected = state.updateState is UpdateUiState.Available,
+                                icon = Icons.Outlined.SystemUpdate,
+                                height = 42.dp
+                            )
+
+                            StudioSurfaceButton(
+                                onClick = { showSPenDialog = true },
+                                icon = Icons.Outlined.Tune,
+                                height = 42.dp
+                            )
+
+                            Button(
+                                onClick = { showNewCanvasDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = cs.primary,
+                                    contentColor = cs.onPrimary
+                                ),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier.height(42.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(s.newDrawing, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.isLoading) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = cs.primary)
+                }
+            } else if (state.projects.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    ) {
+                        Text(
+                            text = if (state.searchQuery.isNotBlank()) s.noSearchMatch else s.noProjectsYet,
+                            color = cs.onSurfaceVariant,
+                            fontSize = 15.sp
+                        )
+                        if (state.searchQuery.isBlank()) {
+                            Button(
+                                onClick = { showNewCanvasDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
+                                shape = RoundedCornerShape(18.dp)
+                            ) {
+                                Text(s.openFirstCanvas)
+                            }
+                        }
+                    }
+                }
+            } else {
+                val gridColumns = when {
+                    layout.isCompactWidth -> GridCells.Fixed(2)
+                    layout.isPhoneLandscape -> GridCells.Adaptive(minSize = 190.dp)
+                    else -> GridCells.Adaptive(minSize = 250.dp)
+                }
+                val gridPadding = when {
+                    layout.isCompactWidth -> PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp)
+                    layout.isPhoneLandscape -> PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    else -> PaddingValues(horizontal = 20.dp, vertical = 6.dp)
+                }
+                val gridSpacing = if (layout.isPhone) 10.dp else 16.dp
+                LazyVerticalGrid(
+                    columns = gridColumns,
+                    contentPadding = gridPadding,
+                    horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                    verticalArrangement = Arrangement.spacedBy(gridSpacing),
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(s.newDrawing, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    items(state.projects, key = { it.id }) { summary ->
+                        ProjectGalleryCard(
+                            summary = summary,
+                            languageCode = state.spenSettings.language.code,
+                            compact = layout.isPhone,
+                            onOpen = { onOpenProject(summary.id) },
+                            onRename = { renameTarget = summary },
+                            onDuplicate = { onDuplicateProject(summary.id) },
+                            onDelete = { deleteTarget = summary }
+                        )
+                    }
                 }
             }
         }
 
-        if (state.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = cs.primary)
-            }
-        } else if (state.projects.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = if (state.searchQuery.isNotBlank()) s.noSearchMatch else s.noProjectsYet,
-                        color = cs.onSurfaceVariant,
-                        fontSize = 15.sp
-                    )
-                    if (state.searchQuery.isBlank()) {
-                        Button(
-                            onClick = { showNewCanvasDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
-                            shape = RoundedCornerShape(18.dp)
-                        ) {
-                            Text(s.openFirstCanvas)
-                        }
-                    }
-                }
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 250.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxSize()
+        if (layout.isCompactWidth) {
+            Button(
+                onClick = { showNewCanvasDialog = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.primary,
+                    contentColor = cs.onPrimary
+                ),
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(16.dp)
+                    .height(48.dp)
             ) {
-                items(state.projects, key = { it.id }) { summary ->
-                    ProjectGalleryCard(
-                        summary = summary,
-                        languageCode = state.spenSettings.language.code,
-                        onOpen = { onOpenProject(summary.id) },
-                        onRename = { renameTarget = summary },
-                        onDuplicate = { onDuplicateProject(summary.id) },
-                        onDelete = { deleteTarget = summary }
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(s.newDrawing, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -445,9 +679,145 @@ fun GalleryScreen(
 }
 
 @Composable
+private fun GalleryBrandHeader(
+    title: String,
+    worksText: String?,
+    compact: Boolean
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(if (compact) 32.dp else 38.dp)
+                .clip(RoundedCornerShape(if (compact) 11.dp else 14.dp))
+                .background(cs.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Draw,
+                contentDescription = title,
+                tint = cs.onPrimaryContainer,
+                modifier = Modifier.size(if (compact) 17.dp else 20.dp)
+            )
+        }
+        Column {
+            Text(
+                text = title,
+                color = cs.onSurface,
+                fontSize = if (compact) 14.sp else 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (worksText != null) {
+                Text(
+                    text = worksText,
+                    style = TabularLabelStyle.copy(fontSize = if (compact) 10.sp else 11.sp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GallerySearchField(
+    query: String,
+    onSearchChange: (String) -> Unit,
+    hint: String,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    OutlinedTextField(
+        value = query,
+        onValueChange = onSearchChange,
+        singleLine = true,
+        placeholder = {
+            Text(
+                text = hint,
+                color = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        leadingIcon = {
+            Icon(
+                Icons.Outlined.Search,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Color.Transparent,
+            unfocusedBorderColor = Color.Transparent,
+            focusedContainerColor = cs.surfaceContainerHigh,
+            unfocusedContainerColor = cs.surfaceContainerHigh,
+            focusedTextColor = cs.onSurface,
+            unfocusedTextColor = cs.onSurface,
+            cursorColor = cs.primary
+        ),
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun GallerySortButton(
+    sortOrder: GallerySortOrder,
+    onSortChange: (GallerySortOrder) -> Unit,
+    label: String?,
+    height: Dp,
+    contentPaddingHorizontal: Dp
+) {
+    val cs = MaterialTheme.colorScheme
+    val s = LocalStrings.current
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    Box {
+        StudioSurfaceButton(
+            onClick = { sortMenuExpanded = true },
+            icon = Icons.AutoMirrored.Outlined.Sort,
+            label = label,
+            height = height,
+            contentPaddingHorizontal = contentPaddingHorizontal
+        )
+        DropdownMenu(
+            expanded = sortMenuExpanded,
+            onDismissRequest = { sortMenuExpanded = false },
+            containerColor = cs.surfaceContainerHighest
+        ) {
+            GallerySortOrder.entries.forEach { order ->
+                val itemLabel = when (order) {
+                    GallerySortOrder.UPDATED -> s.sortUpdated
+                    GallerySortOrder.NAME -> s.sortName
+                    GallerySortOrder.CREATED -> s.sortCreated
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            itemLabel,
+                            color = if (order == sortOrder) cs.primary else cs.onSurface,
+                            fontSize = 13.sp
+                        )
+                    },
+                    onClick = {
+                        sortMenuExpanded = false
+                        onSortChange(order)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProjectGalleryCard(
     summary: ProjectSummary,
     languageCode: String,
+    compact: Boolean = false,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
@@ -467,12 +837,13 @@ private fun ProjectGalleryCard(
         }
     }
 
+    val cardRadius = if (compact) 18.dp else 22.dp
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(cardRadius))
             .clickable(onClick = onOpen),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(cardRadius),
         color = cs.surfaceContainer
     ) {
         Column {
@@ -480,8 +851,8 @@ private fun ProjectGalleryCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 10f)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .padding(if (compact) 6.dp else 8.dp)
+                    .clip(RoundedCornerShape(if (compact) 13.dp else 16.dp))
                     .background(cs.surfaceContainerHighest)
             ) {
                 val img = bitmapState
@@ -498,7 +869,7 @@ private fun ProjectGalleryCard(
                             imageVector = Icons.Outlined.Draw,
                             contentDescription = null,
                             tint = cs.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(if (compact) 26.dp else 32.dp)
                         )
                     }
                 }
@@ -506,8 +877,8 @@ private fun ProjectGalleryCard(
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(if (compact) 6.dp else 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (summary.hasMotion) {
                         StudioBadge(text = s.badgeAnimated)
@@ -521,8 +892,8 @@ private fun ProjectGalleryCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .size(30.dp)
+                            .padding(if (compact) 6.dp else 8.dp)
+                            .size(if (compact) 26.dp else 30.dp)
                             .clip(CircleShape)
                             .background(cs.surfaceContainer.copy(alpha = 0.85f)),
                         contentAlignment = Alignment.Center
@@ -531,7 +902,7 @@ private fun ProjectGalleryCard(
                             imageVector = Icons.Outlined.PlayCircleOutline,
                             contentDescription = null,
                             tint = cs.onSurface,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(if (compact) 15.dp else 18.dp)
                         )
                     }
                 }
@@ -540,14 +911,19 @@ private fun ProjectGalleryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 10.dp),
+                    .padding(
+                        start = if (compact) 10.dp else 14.dp,
+                        end = if (compact) 2.dp else 6.dp,
+                        top = if (compact) 2.dp else 4.dp,
+                        bottom = if (compact) 8.dp else 10.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = summary.name,
                         color = cs.onSurface,
-                        fontSize = 14.sp,
+                        fontSize = if (compact) 12.5.sp else 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -555,18 +931,22 @@ private fun ProjectGalleryCard(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "${summary.canvasWidth}×${summary.canvasHeight} • ${s.layerCountFmt(summary.layerCount)} • ${formatRelativeTime(summary.updatedAt, s, languageCode)}",
-                        style = TabularLabelStyle.copy(fontSize = 11.sp),
+                        style = TabularLabelStyle.copy(fontSize = if (compact) 10.sp else 11.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Box {
-                    IconButton(onClick = { menuExpanded = true }) {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = if (compact) Modifier.size(32.dp) else Modifier
+                    ) {
                         Icon(
                             imageVector = Icons.Outlined.MoreVert,
                             contentDescription = null,
-                            tint = cs.onSurfaceVariant
+                            tint = cs.onSurfaceVariant,
+                            modifier = if (compact) Modifier.size(18.dp) else Modifier
                         )
                     }
                     DropdownMenu(
@@ -622,6 +1002,7 @@ private fun NewCanvasDialog(
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
     val presets = remember(s) {
         listOf(
             CanvasPreset(s.presetTabS10, 1920, 1200),
@@ -642,7 +1023,9 @@ private fun NewCanvasDialog(
     }
 
     var name by remember { mutableStateOf(s.defaultSketchName) }
-    var selectedPresetIdx by remember { mutableIntStateOf(0) }
+    var selectedPresetIdx by remember(layout.isCompactWidth) {
+        mutableIntStateOf(if (layout.isCompactWidth) 2 else 0)
+    }
     var selectedBg by remember { mutableIntStateOf(bgSwatches[0]) }
     var transparent by remember { mutableStateOf(false) }
 
@@ -654,7 +1037,12 @@ private fun NewCanvasDialog(
             Text(s.newCanvasTitle, color = cs.onSurface, fontWeight = FontWeight.SemiBold)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = (layout.heightDp * 0.65f).dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },

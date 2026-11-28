@@ -11,15 +11,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -30,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.swayink.studio.core.engine.DrawingLayer
@@ -40,6 +45,7 @@ import com.swayink.studio.core.engine.MotionEffectType
 import com.swayink.studio.core.engine.MotionMath
 import com.swayink.studio.core.engine.PivotMode
 import com.swayink.studio.i18n.LocalStrings
+import com.swayink.studio.ui.theme.LocalStudioLayout
 import com.swayink.studio.ui.theme.LocalStudioSemanticColors
 import com.swayink.studio.ui.theme.StudioBadge
 import com.swayink.studio.ui.theme.StudioHairlineDivider
@@ -65,16 +71,24 @@ fun LayerMotionPanel(
     onToggleEffect: (MotionEffectType) -> Unit,
     onUpdateEffect: (String, Boolean, (LayerTransformEffect) -> LayerTransformEffect) -> Unit,
     onLoopDurationChange: (Float) -> Unit,
+    onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     val semantic = LocalStudioSemanticColors.current
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
 
     Surface(
-        modifier = modifier
-            .width(334.dp)
-            .fillMaxHeight(),
+        modifier = if (layout.isTablet) {
+            modifier
+                .width(334.dp)
+                .fillMaxHeight()
+        } else {
+            modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+        },
         shape = RoundedCornerShape(24.dp),
         color = cs.surfaceContainerLow
     ) {
@@ -90,21 +104,36 @@ fun LayerMotionPanel(
 
         Column(
             modifier = Modifier
-                .padding(16.dp)
+                .padding(if (layout.isPhone) 12.dp else 16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StudioSectionHeader(
                 title = s.layerMotionTitle,
                 trailing = {
-                    StudioSurfaceButton(
-                        onClick = onTogglePlayback,
-                        selected = isPlaying,
-                        accent = semantic.success,
-                        icon = if (isPlaying) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                        label = if (isPlaying) s.stopBtn else s.previewBtn,
-                        height = 32.dp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        StudioSurfaceButton(
+                            onClick = onTogglePlayback,
+                            selected = isPlaying,
+                            accent = semantic.success,
+                            icon = if (isPlaying) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                            label = if (isPlaying) s.stopBtn else s.previewBtn,
+                            height = 32.dp
+                        )
+                        if (onClose != null) {
+                            IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = s.close,
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             )
             Text(
@@ -148,7 +177,9 @@ fun LayerMotionPanel(
                             text = s.pivotMode(mode),
                             color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
                             fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -382,7 +413,9 @@ private fun MotionEffectCard(
                             text = s.motionEasing(ease),
                             color = if (sel) cs.onPrimaryContainer else cs.onSurfaceVariant,
                             fontSize = 10.sp,
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,6 +58,7 @@ import com.swayink.studio.core.engine.RadialMenuTriggerMode
 import com.swayink.studio.core.engine.SPenSettings
 import com.swayink.studio.core.engine.StylusButtonAction
 import com.swayink.studio.i18n.LocalStrings
+import com.swayink.studio.ui.theme.LocalStudioLayout
 import com.swayink.studio.ui.theme.StudioHairlineDivider
 import com.swayink.studio.ui.theme.StudioSectionHeader
 import com.swayink.studio.ui.theme.StudioSliderRow
@@ -75,6 +77,7 @@ fun SPenSettingsDialog(
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -82,13 +85,14 @@ fun SPenSettingsDialog(
     ) {
         Surface(
             modifier = Modifier
-                .width(680.dp)
-                .heightIn(max = 760.dp)
-                .padding(20.dp),
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+                .heightIn(max = (layout.heightDp * 0.92f).coerceAtMost(760f).dp)
+                .padding(if (layout.isPhone) 12.dp else 20.dp),
             shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerLow
         ) {
-            Column(modifier = Modifier.padding(22.dp)) {
+            Column(modifier = Modifier.padding(if (layout.isPhone) 16.dp else 22.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -125,7 +129,7 @@ fun SPenSettingsDialog(
                                 )
                             },
                             icon = Icons.Outlined.RestartAlt,
-                            label = s.defaultReset,
+                            label = if (layout.isCompactWidth) null else s.defaultReset,
                             height = 36.dp
                         )
                         IconButton(onClick = onDismiss) {
@@ -410,29 +414,21 @@ private fun ButtonActionPickerRow(
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
     var expanded by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = cs.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text(subtitle, color = cs.onSurfaceVariant, fontSize = 11.sp)
-            }
-            Box {
+        val selectorBox: @Composable (Modifier) -> Unit = { boxModifier ->
+            Box(modifier = boxModifier) {
                 StudioSurfaceButton(
                     onClick = { expanded = true },
                     label = s.stylusAction(selected),
                     selected = selected != StylusButtonAction.NONE,
-                    height = 34.dp
+                    height = 34.dp,
+                    modifier = if (layout.isCompactWidth) Modifier.fillMaxWidth() else Modifier
                 )
                 DropdownMenu(
                     expanded = expanded,
@@ -459,6 +455,34 @@ private fun ButtonActionPickerRow(
                         )
                     }
                 }
+            }
+        }
+        if (layout.isCompactWidth) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column {
+                    Text(title, color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(subtitle, color = cs.onSurfaceVariant, fontSize = 11.sp)
+                }
+                selectorBox(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(subtitle, color = cs.onSurfaceVariant, fontSize = 11.sp)
+                }
+                selectorBox(Modifier)
             }
         }
     }
@@ -549,6 +573,7 @@ private fun SPenToggleRow(
 private fun LiveSPenTestPad(settings: SPenSettings) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
     var pressure by remember { mutableFloatStateOf(0f) }
     var tiltDeg by remember { mutableFloatStateOf(0f) }
     var toolLabel by remember { mutableStateOf(s.testPadWaiting) }
@@ -562,21 +587,35 @@ private fun LiveSPenTestPad(settings: SPenSettings) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = s.testPadHint,
-                color = cs.onSurfaceVariant,
-                fontSize = 11.sp,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = s.testPadTelemetry(toolLabel, (pressure * 100f).roundToInt(), tiltDeg.roundToInt()),
-                style = TabularLabelStyle.copy(color = cs.primary, fontSize = 11.sp)
-            )
+        if (layout.isCompactWidth) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = s.testPadHint,
+                    color = cs.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+                Text(
+                    text = s.testPadTelemetry(toolLabel, (pressure * 100f).roundToInt(), tiltDeg.roundToInt()),
+                    style = TabularLabelStyle.copy(color = cs.primary, fontSize = 11.sp)
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = s.testPadHint,
+                    color = cs.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = s.testPadTelemetry(toolLabel, (pressure * 100f).roundToInt(), tiltDeg.roundToInt()),
+                    style = TabularLabelStyle.copy(color = cs.primary, fontSize = 11.sp)
+                )
+            }
         }
         val strokeColor = cs.primary
         Canvas(

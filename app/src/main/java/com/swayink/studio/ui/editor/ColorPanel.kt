@@ -22,6 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -45,9 +49,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.swayink.studio.core.engine.StudioLayoutMode
 import com.swayink.studio.i18n.LocalStrings
+import com.swayink.studio.ui.theme.LocalStudioLayout
 import com.swayink.studio.ui.theme.StudioHairlineDivider
 import com.swayink.studio.ui.theme.StudioSectionHeader
 import com.swayink.studio.ui.theme.TabularLabelStyle
@@ -72,10 +79,12 @@ fun ColorPanel(
     recentColors: List<Int>,
     onSelectColor: (Int, Boolean) -> Unit,
     onSelectCanvasBackground: (Int, Boolean, Boolean) -> Unit,
+    onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
     var targetMode by remember { mutableIntStateOf(0) }
     val isCanvasMode = targetMode == 1
     val editingColor = if (isCanvasMode) canvasBackgroundColor else activeColorArgb
@@ -127,43 +136,71 @@ fun ColorPanel(
         )
     }
 
+    val wheelSize = when (layout.mode) {
+        StudioLayoutMode.PHONE_PORTRAIT -> 200.dp
+        StudioLayoutMode.PHONE_LANDSCAPE -> 180.dp
+        StudioLayoutMode.TABLET -> 236.dp
+    }
+
     Surface(
-        modifier = modifier
-            .width(316.dp)
-            .fillMaxHeight(),
+        modifier = if (layout.isTablet) {
+            modifier
+                .width(316.dp)
+                .fillMaxHeight()
+        } else {
+            modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+        },
         shape = RoundedCornerShape(24.dp),
         color = cs.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
-                .padding(16.dp)
+                .padding(if (layout.isPhone) 12.dp else 16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(cs.surfaceContainer)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(s.tabBrushColor, s.tabCanvasColor).forEachIndexed { idx, label ->
-                    val sel = targetMode == idx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) cs.primaryContainer else Color.Transparent)
-                            .clickable { targetMode = idx }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (sel) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(cs.surfaceContainer)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(s.tabBrushColor, s.tabCanvasColor).forEachIndexed { idx, label ->
+                        val sel = targetMode == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) cs.primaryContainer else Color.Transparent)
+                                .clickable { targetMode = idx }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (sel) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                if (onClose != null) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = s.close,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -261,6 +298,7 @@ fun ColorPanel(
                 hue = hue,
                 saturation = sat,
                 value = value,
+                wheelSize = wheelSize,
                 onColorChanged = { h, satVal, vVal, isFinal ->
                     val safeH = (((h % 360f) + 360f) % 360f).coerceIn(0f, 359.999f)
                     val safeS = satVal.coerceIn(0f, 1f)
@@ -278,7 +316,7 @@ fun ColorPanel(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(242.dp)
+                    .height(wheelSize + 6.dp)
             )
 
             if (!isCanvasMode) {
@@ -342,6 +380,7 @@ private fun HueRingSvPicker(
     hue: Float,
     saturation: Float,
     value: Float,
+    wheelSize: Dp = 236.dp,
     onColorChanged: (Float, Float, Float, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -359,7 +398,7 @@ private fun HueRingSvPicker(
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(
             modifier = Modifier
-                .size(236.dp)
+                .size(wheelSize)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {

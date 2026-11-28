@@ -10,10 +10,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.Close
@@ -38,10 +42,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.swayink.studio.export.ExportConfig
 import com.swayink.studio.export.ExportFormat
 import com.swayink.studio.export.ExportState
 import com.swayink.studio.i18n.LocalStrings
+import com.swayink.studio.ui.theme.LocalStudioLayout
 import com.swayink.studio.ui.theme.LocalStudioSemanticColors
 import com.swayink.studio.ui.theme.StudioHairlineDivider
 import com.swayink.studio.ui.theme.StudioSliderRow
@@ -64,15 +70,25 @@ fun ExportDialog(
     val cs = MaterialTheme.colorScheme
     val semantic = LocalStudioSemanticColors.current
     val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            modifier = Modifier.width(500.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 500.dp)
+                .heightIn(max = (layout.heightDp * 0.92f).dp)
+                .padding(if (layout.isPhone) 12.dp else 20.dp),
             shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerLow
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
+                modifier = Modifier
+                    .padding(if (layout.isPhone) 16.dp else 22.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -146,14 +162,9 @@ fun ExportDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val outW = (canvasWidth * config.scalePercent / 100f).roundToInt()
-                    val outH = (canvasHeight * config.scalePercent / 100f).roundToInt()
-                    Text(s.resolutionLabel(outW, outH), style = TabularLabelStyle.copy(color = cs.onSurfaceVariant))
+                val outW = (canvasWidth * config.scalePercent / 100f).roundToInt()
+                val outH = (canvasHeight * config.scalePercent / 100f).roundToInt()
+                val scaleChipsRow: @Composable () -> Unit = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(50, 100, 150).forEach { pct ->
                             val sel = config.scalePercent == pct
@@ -174,6 +185,21 @@ fun ExportDialog(
                                 )
                             }
                         }
+                    }
+                }
+                if (layout.isCompactWidth) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(s.resolutionLabel(outW, outH), style = TabularLabelStyle.copy(color = cs.onSurfaceVariant))
+                        scaleChipsRow()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(s.resolutionLabel(outW, outH), style = TabularLabelStyle.copy(color = cs.onSurfaceVariant))
+                        scaleChipsRow()
                     }
                 }
 
@@ -240,40 +266,73 @@ fun ExportDialog(
                     }
 
                     is ExportState.Completed -> {
+                        val shareAction = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = exportState.format.mimeType
+                                putExtra(Intent.EXTRA_STREAM, exportState.shareUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, s.shareChooserTitle))
+                        }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = semantic.success.copy(alpha = 0.16f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(Icons.Outlined.CheckCircleOutline, null, tint = semantic.success, modifier = Modifier.size(22.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (exportState.savedToGallery) s.savedToGallery else s.fileReady,
-                                        color = cs.onSurface,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(exportState.fileName, color = cs.onSurfaceVariant, fontSize = 11.sp)
-                                }
-                                Button(
-                                    onClick = {
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = exportState.format.mimeType
-                                            putExtra(Intent.EXTRA_STREAM, exportState.shareUri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, s.shareChooserTitle))
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = cs.surfaceContainerHighest, contentColor = cs.onSurface)
+                            if (layout.isCompactWidth) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(s.shareBtn, fontSize = 12.sp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.CheckCircleOutline, null, tint = semantic.success, modifier = Modifier.size(22.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (exportState.savedToGallery) s.savedToGallery else s.fileReady,
+                                                color = cs.onSurface,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(exportState.fileName, color = cs.onSurfaceVariant, fontSize = 11.sp)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = shareAction,
+                                        colors = ButtonDefaults.buttonColors(containerColor = cs.surfaceContainerHighest, contentColor = cs.onSurface),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(s.shareBtn, fontSize = 12.sp)
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Outlined.CheckCircleOutline, null, tint = semantic.success, modifier = Modifier.size(22.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (exportState.savedToGallery) s.savedToGallery else s.fileReady,
+                                            color = cs.onSurface,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(exportState.fileName, color = cs.onSurfaceVariant, fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        onClick = shareAction,
+                                        colors = ButtonDefaults.buttonColors(containerColor = cs.surfaceContainerHighest, contentColor = cs.onSurface)
+                                    ) {
+                                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(s.shareBtn, fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }
