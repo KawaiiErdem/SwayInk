@@ -222,6 +222,8 @@ class ProjectSerializationTest {
             smartButtonTapRadialMenu = false,
             fingerLongPressRadialMenu = true,
             updateRepoSlug = "KawaiiErdem/SwayInk",
+            hasSeenBrandStylusGuide = true,
+            collabDisplayName = "TabletArtist",
             lastSelectedBrush = BrushType.INK_GPEN,
             lastDrawBrush = BrushType.INK_GPEN,
             brushPresets = mapOf(
@@ -244,6 +246,8 @@ class ProjectSerializationTest {
         val decodedLegacy = StudioJson.codec.decodeFromString<SPenSettings>(legacySettingsJson)
         assertEquals(true, decodedLegacy.smartButtonTapRadialMenu)
         assertEquals(true, decodedLegacy.fingerLongPressRadialMenu)
+        assertEquals(false, decodedLegacy.hasSeenBrandStylusGuide)
+        assertEquals("", decodedLegacy.collabDisplayName)
         assertEquals(BrushType.WIGGLE_INK, decodedLegacy.lastSelectedBrush)
         assertEquals(null, decodedLegacy.savedActiveColorArgb)
     }

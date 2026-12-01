@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
                         state = editorState,
                         viewModel = editorViewModel,
                         onNavigateBack = {
+                            editorViewModel.leaveOrStopCollab()
                             editorViewModel.flushSaveImmediate {
                                 activeProjectId = null
                                 galleryViewModel.refreshProjects()

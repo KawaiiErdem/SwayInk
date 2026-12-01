@@ -111,7 +111,9 @@ data class SPenSettings(
     val lastDrawBrush: BrushType = BrushType.WIGGLE_INK,
     val brushPresets: Map<BrushType, SavedBrushPreset> = emptyMap(),
     val savedRecentColors: List<Int> = emptyList(),
-    val savedActiveColorArgb: Int? = null
+    val savedActiveColorArgb: Int? = null,
+    val hasSeenBrandStylusGuide: Boolean = false,
+    val collabDisplayName: String = ""
 ) {
     companion object {
         const val DEFAULT_UPDATE_REPO = "KawaiiErdem/SwayInk"

@@ -1,0 +1,200 @@
+package com.swayink.studio.core.collab
+
+import com.swayink.studio.core.engine.ProjectDocument
+import com.swayink.studio.core.engine.Stroke
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+const val DEFAULT_COLLAB_PORT = 27182
+const val DEFAULT_DISCOVERY_PORT = 27183
+const val MIN_COLLAB_PARTICIPANTS = 2
+const val MAX_COLLAB_PARTICIPANTS = 8
+const val DEFAULT_COLLAB_PARTICIPANTS = 4
+
+val COLLAB_PEER_COLORS = listOf(
+    0xFFE85A34.toInt(),
+    0xFF3E7CB1.toInt(),
+    0xFF5BB583.toInt(),
+    0xFFB84DFF.toInt(),
+    0xFFE0A443.toInt(),
+    0xFFFF3366.toInt(),
+    0xFF28C8FF.toInt(),
+    0xFF8CD95C.toInt()
+)
+
+val CollabJson: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    classDiscriminator = "kind"
+}
+
+@Serializable
+enum class CollabRole {
+    OFFLINE,
+    HOST,
+    GUEST
+}
+
+@Serializable
+enum class CollabRejectReason {
+    ROOM_FULL,
+    INVALID_PIN,
+    INVALID_REQUEST
+}
+
+@Serializable
+data class CollabPeer(
+    val peerId: String,
+    val displayName: String,
+    val colorArgb: Int,
+    val isHost: Boolean = false
+)
+
+@Serializable
+data class RemoteCursorState(
+    val peerId: String,
+    val displayName: String,
+    val colorArgb: Int,
+    val canvasX: Float,
+    val canvasY: Float,
+    val isDrawing: Boolean = false,
+    val brushSize: Float = 14f,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class LanBeaconPayload(
+    val roomName: String,
+    val hostName: String,
+    val tcpPort: Int,
+    val hostAddresses: List<String>,
+    val currentCount: Int,
+    val maxParticipants: Int,
+    val hasPin: Boolean = false
+)
+
+data class DiscoveredLanRoom(
+    val key: String,
+    val roomName: String,
+    val hostName: String,
+    val hostAddress: String,
+    val tcpPort: Int,
+    val currentCount: Int,
+    val maxParticipants: Int,
+    val hasPin: Boolean,
+    val lastSeenMs: Long
+)
+
+@Serializable
+sealed interface CollabPacket {
+
+    @Serializable
+    @SerialName("join_request")
+    data class JoinRequest(
+        val displayName: String,
+        val pin: String = "",
+        val clientId: String = ""
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("join_accepted")
+    data class JoinAccepted(
+        val assignedPeerId: String,
+        val assignedColorArgb: Int,
+        val roomName: String,
+        val maxParticipants: Int,
+        val peers: List<CollabPeer>,
+        val document: ProjectDocument
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("join_rejected")
+    data class JoinRejected(
+        val reason: CollabRejectReason
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("peer_list")
+    data class PeerListUpdate(
+        val peers: List<CollabPeer>,
+        val maxParticipants: Int
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("cursor")
+    data class CursorUpdate(
+        val peerId: String,
+        val canvasX: Float,
+        val canvasY: Float,
+        val isDrawing: Boolean,
+        val brushSize: Float
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("live_stroke")
+    data class LiveStrokePacket(
+        val peerId: String,
+        val layerId: String,
+        val stroke: Stroke? = null,
+        val isFinished: Boolean = false
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("stroke_committed")
+    data class StrokeCommittedPacket(
+        val peerId: String,
+        val frameIndex: Int,
+        val layerId: String,
+        val stroke: Stroke
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("undo_stroke")
+    data class UndoStrokePacket(
+        val peerId: String,
+        val frameIndex: Int,
+        val layerId: String,
+        val strokeId: String
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("document_sync")
+    data class DocumentSyncPacket(
+        val peerId: String,
+        val document: ProjectDocument
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("room_closing")
+    data class RoomClosingPacket(
+        val reason: String = ""
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("ping")
+    data class PingPacket(val ts: Long) : CollabPacket
+
+    @Serializable
+    @SerialName("pong")
+    data class PongPacket(val ts: Long) : CollabPacket
+}
+
+data class CollabSessionSnapshot(
+    val role: CollabRole = CollabRole.OFFLINE,
+    val roomName: String = "",
+    val localPeerId: String = "",
+    val hostAddresses: List<String> = emptyList(),
+    val tcpPort: Int = DEFAULT_COLLAB_PORT,
+    val pin: String = "",
+    val maxParticipants: Int = DEFAULT_COLLAB_PARTICIPANTS,
+    val peers: List<CollabPeer> = emptyList(),
+    val remoteCursors: List<RemoteCursorState> = emptyList(),
+    val remoteLiveStrokes: List<Pair<String, Stroke>> = emptyList(),
+    val discoveredRooms: List<DiscoveredLanRoom> = emptyList(),
+    val isConnecting: Boolean = false,
+    val rejectReason: CollabRejectReason? = null,
+    val connectionFailed: Boolean = false
+) {
+    val isActive: Boolean get() = role != CollabRole.OFFLINE
+}

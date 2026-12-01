@@ -1,6 +1,5 @@
 package com.swayink.studio.i18n
 
-import androidx.compose.runtime.staticCompositionLocalOf
 import com.swayink.studio.core.engine.AppLanguage
 import com.swayink.studio.core.engine.BrushCategory
 import com.swayink.studio.core.engine.BrushType
@@ -13,6 +12,56 @@ import com.swayink.studio.core.engine.RadialMenuSlotAction
 import com.swayink.studio.core.engine.RadialMenuTriggerMode
 import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.core.engine.StylusButtonAction
+
+data class StylusGuideStrings(
+    val title: String,
+    val subtitle: String,
+    val openBtn: String,
+    val openSettingsBtn: String,
+    val samsungBanner: String,
+    val samsungTitle: String,
+    val samsungBody: String,
+    val xiaomiTitle: String,
+    val xiaomiBody: String,
+    val honorTitle: String,
+    val honorBody: String,
+    val lenovoTitle: String,
+    val lenovoBody: String,
+    val detectedBadge: String
+)
+
+data class CollabStrings(
+    val button: String,
+    val title: String,
+    val subtitle: String,
+    val tabHost: String,
+    val tabJoin: String,
+    val displayNameLabel: String,
+    val defaultGuestName: String,
+    val roomNameLabel: String,
+    val maxParticipantsLabel: String,
+    val participantsFmt: (Int, Int) -> String,
+    val portLabel: String,
+    val pinOptionalLabel: String,
+    val hostStartBtn: String,
+    val hostStopBtn: String,
+    val leaveRoomBtn: String,
+    val joinAddressLabel: String,
+    val joinBtn: String,
+    val connecting: String,
+    val roomActiveTitle: String,
+    val shareAddressHint: String,
+    val internetTip: String,
+    val nearbyRoomsTitle: String,
+    val noNearbyRooms: String,
+    val hostBadge: String,
+    val copyBtn: String,
+    val copied: String,
+    val errRoomFull: String,
+    val errInvalidPin: String,
+    val errConnectFailed: String,
+    val pinRequiredTag: String
+)
 
 data class StudioStrings(
     // Common
@@ -262,6 +311,10 @@ data class StudioStrings(
     val installNowBtn: String,
     val openReleasePageBtn: String,
 
+    val stylusGuide: StylusGuideStrings,
+    val collab: CollabStrings,
+    val desktopShortcutsHint: String,
+
     // Enum mappers
     val brushCategories: Map<BrushCategory, String>,
     val brushNames: Map<BrushType, String>,
@@ -296,9 +349,53 @@ data class StudioStrings(
     fun inputMode(m: InputDrawMode): String = inputModes[m] ?: m.name
     fun inputModeDesc(m: InputDrawMode): String = inputModeDescs[m] ?: ""
     fun themeName(p: StudioThemePreset): String = themeNames[p] ?: p.displayName
-}
 
-val LocalStrings = staticCompositionLocalOf { StringsTr }
+    val stylusGuideTitle: String get() = stylusGuide.title
+    val stylusGuideSubtitle: String get() = stylusGuide.subtitle
+    val stylusGuideOpenBtn: String get() = stylusGuide.openBtn
+    val stylusGuideOpenSettingsBtn: String get() = stylusGuide.openSettingsBtn
+    val stylusGuideSamsungBanner: String get() = stylusGuide.samsungBanner
+    val stylusGuideSamsungTitle: String get() = stylusGuide.samsungTitle
+    val stylusGuideSamsungBody: String get() = stylusGuide.samsungBody
+    val stylusGuideXiaomiTitle: String get() = stylusGuide.xiaomiTitle
+    val stylusGuideXiaomiBody: String get() = stylusGuide.xiaomiBody
+    val stylusGuideHonorTitle: String get() = stylusGuide.honorTitle
+    val stylusGuideHonorBody: String get() = stylusGuide.honorBody
+    val stylusGuideLenovoTitle: String get() = stylusGuide.lenovoTitle
+    val stylusGuideLenovoBody: String get() = stylusGuide.lenovoBody
+    val stylusGuideDetectedBadge: String get() = stylusGuide.detectedBadge
+
+    val collabButton: String get() = collab.button
+    val collabTitle: String get() = collab.title
+    val collabSubtitle: String get() = collab.subtitle
+    val collabTabHost: String get() = collab.tabHost
+    val collabTabJoin: String get() = collab.tabJoin
+    val collabDisplayNameLabel: String get() = collab.displayNameLabel
+    val collabDefaultGuestName: String get() = collab.defaultGuestName
+    val collabRoomNameLabel: String get() = collab.roomNameLabel
+    val collabMaxParticipantsLabel: String get() = collab.maxParticipantsLabel
+    val collabParticipantsFmt: (Int, Int) -> String get() = collab.participantsFmt
+    val collabPortLabel: String get() = collab.portLabel
+    val collabPinOptionalLabel: String get() = collab.pinOptionalLabel
+    val collabHostStartBtn: String get() = collab.hostStartBtn
+    val collabHostStopBtn: String get() = collab.hostStopBtn
+    val collabLeaveRoomBtn: String get() = collab.leaveRoomBtn
+    val collabJoinAddressLabel: String get() = collab.joinAddressLabel
+    val collabJoinBtn: String get() = collab.joinBtn
+    val collabConnecting: String get() = collab.connecting
+    val collabRoomActiveTitle: String get() = collab.roomActiveTitle
+    val collabShareAddressHint: String get() = collab.shareAddressHint
+    val collabInternetTip: String get() = collab.internetTip
+    val collabNearbyRoomsTitle: String get() = collab.nearbyRoomsTitle
+    val collabNoNearbyRooms: String get() = collab.noNearbyRooms
+    val collabHostBadge: String get() = collab.hostBadge
+    val collabCopyBtn: String get() = collab.copyBtn
+    val collabCopied: String get() = collab.copied
+    val collabErrRoomFull: String get() = collab.errRoomFull
+    val collabErrInvalidPin: String get() = collab.errInvalidPin
+    val collabErrConnectFailed: String get() = collab.errConnectFailed
+    val collabPinRequiredTag: String get() = collab.pinRequiredTag
+}
 
 fun stringsFor(language: AppLanguage): StudioStrings = when (language) {
     AppLanguage.TR -> StringsTr
@@ -532,6 +629,55 @@ val StringsTr = StudioStrings(
     installPermissionHint = "Kurulum izni açıldı. İzin verdikten sonra tekrar \"Şimdi Kur\"a dokunun.",
     installNowBtn = "Şimdi Kur",
     openReleasePageBtn = "GitHub Sayfasını Aç",
+    stylusGuide = StylusGuideStrings(
+        title = "Markalara Özel Kalem & Sistem Rehberi",
+        subtitle = "Yan tuş çakışmalarını ve sistem menülerini önlemek için önerilen tablet ayarları",
+        openBtn = "Rehberi Aç",
+        openSettingsBtn = "Sistem Ayarlarını Aç",
+        samsungBanner = "Samsung Temassız Komutlar kalem tuşuyla açılıyorsa ayarlardan kapatabilirsiniz.",
+        samsungTitle = "Samsung Galaxy Tab (S Pen / Temassız Komutlar)",
+        samsungBody = "Android güvenlik kuralları gereği hiçbir üçüncü parti uygulama sistem Temassız Komutlar penceresini kodla kapatamaz.\n1. Ayarlar → Gelişmiş özellikler → S Pen → Temassız komutlar menüsünü açın.\n2. \"Kalem tuşuyla Temassız komutu aç\" seçeneğini KAPALI yapın.\n3. (İsteğe bağlı) Ekrandaki yüzen ikonu kaldırmak için \"Temassız komut simgesini göster\" seçeneğini de kapatın.\nİpucu: Havadayken değil tuvale dokunurken tuşa basılı tutmak genelde çakışmayı önler.",
+        xiaomiTitle = "Xiaomi Pad (Xiaomi Smart Pen)",
+        xiaomiBody = "1. Ayarlar → Ekran kalemi ve klavye → Xiaomi Smart Pen bölümüne girin.\n2. Birincil ve İkincil düğmelerin sistem kısayollarını kapatın veya SwayInk içinde \"Akıllı Tuş Dokunuşu\" modunu açık bırakın.\n3. Yanlış el izi algılaması olursa Giriş Modunu \"Sadece Kalem\" yapın.",
+        honorTitle = "Honor & Huawei Tablet (Magic Pencil / M-Pencil)",
+        honorBody = "1. Ayarlar → Erişilebilirlik özellikleri → Kalem menüsünden çift dokunma/uzun basma sistem kısayollarını kontrol edin.\n2. Çizim öncesinde kalemsiz kullanım gerekiyorsa SwayInk'te \"Akıllı\" mod açık bırakılabilir.",
+        lenovoTitle = "Lenovo & Android 14+ Evrensel Kalemler (USI / MPP)",
+        lenovoBody = "1. Android 14+ sistemlerde Ayarlar → Bağlı cihazlar → Kalem tercihleri altından varsayılan not alma tuşu eylemini kapatın.\n2. SwayInk donanım kalem tuşu olaylarını (PRIMARY/SECONDARY) doğrudan destekler.",
+        detectedBadge = "BU CİHAZ"
+    ),
+    collab = CollabStrings(
+        button = "Birlikte Çiz",
+        title = "Ortak Çizim Odası",
+        subtitle = "Aynı tuval üzerinde Android, Linux ve Windows cihazlarla gerçek zamanlı çizin (2–8 kişi)",
+        tabHost = "Oda Kur",
+        tabJoin = "Odaya Katıl",
+        displayNameLabel = "Görünen Adınız",
+        defaultGuestName = "Sanatçı",
+        roomNameLabel = "Oda Adı",
+        maxParticipantsLabel = "Maksimum Kişi Sayısı",
+        participantsFmt = { curr, max -> "$curr/$max kişi" },
+        portLabel = "TCP Port",
+        pinOptionalLabel = "Oda Şifresi / PIN (İsteğe bağlı)",
+        hostStartBtn = "Odayı Başlat",
+        hostStopBtn = "Odayı Kapat",
+        leaveRoomBtn = "Odadan Ayrıl",
+        joinAddressLabel = "Sunucu IP:Port (örn. 192.168.1.42:27182)",
+        joinBtn = "Odaya Katıl",
+        connecting = "Bağlanılıyor...",
+        roomActiveTitle = "Canlı Ortak Oda",
+        shareAddressHint = "Arkadaşlarınızın bağlanması için adres(ler):",
+        internetTip = "Aynı Wi-Fi ağındaki cihazlar otomatik görünür. Farklı ağlardan bağlanmak için Tailscale / ZeroTier IP'si veya modem port yönlendirme kullanabilirsiniz.",
+        nearbyRoomsTitle = "Aynı Ağdaki Açık Odalar",
+        noNearbyRooms = "Yakında açık oda bulunamadı. Aşağıya IP:Port yazarak bağlanabilirsiniz.",
+        hostBadge = "KURUCU",
+        copyBtn = "Kopyala",
+        copied = "Kopyalandı",
+        errRoomFull = "Oda dolu: maksimum katılımcı sayısına ulaşıldı.",
+        errInvalidPin = "Oda şifresi (PIN) hatalı.",
+        errConnectFailed = "Odaya bağlanılamadı. IP, port ve güvenlik duvarını kontrol edin.",
+        pinRequiredTag = "PIN"
+    ),
+    desktopShortcutsHint = "Ctrl+Z / Ctrl+Y • Boşluk: Kaydır • Tekerlek: Yakınlaştır • B / E / I",
     brushCategories = mapOf(
         BrushCategory.KLASIK to "Klasik",
         BrushCategory.ANIMASYONLU to "Animasyonlu",
@@ -850,6 +996,55 @@ val StringsEn = StudioStrings(
     installPermissionHint = "Install permission opened. Once allowed, tap \"Install Now\".",
     installNowBtn = "Install Now",
     openReleasePageBtn = "Open GitHub Release",
+    stylusGuide = StylusGuideStrings(
+        title = "Brand Stylus & System Guide",
+        subtitle = "Recommended device settings to avoid OS popups conflicting with canvas stylus shortcuts",
+        openBtn = "Open Guide",
+        openSettingsBtn = "Open System Settings",
+        samsungBanner = "If Samsung Air Command opens on pen button press, disable the global button trigger in Settings.",
+        samsungTitle = "Samsung Galaxy Tab (S Pen / Air Command)",
+        samsungBody = "Android OS restricts third-party apps from suppressing Samsung's system Air Command service via code.\n1. Open Settings → Advanced features → S Pen → Air command.\n2. Turn OFF \"Open Air command with Pen button\".\n3. (Optional) Toggle off \"Show Air command icon\" to hide the floating bubble.\nTip: Pressing the button while touching the canvas usually avoids Air Command.",
+        xiaomiTitle = "Xiaomi Pad (Xiaomi Smart Pen)",
+        xiaomiBody = "1. Go to Settings → Stylus & keyboard → Xiaomi Smart Pen.\n2. Turn off global Primary/Secondary button triggers or keep \"Smart Button Tap\" enabled in SwayInk.\n3. Switch Input Mode to \"Pen Only\" if palm marks appear.",
+        honorTitle = "Honor & Huawei Tablets (Magic Pencil / M-Pencil)",
+        honorBody = "1. Check Settings → Accessibility features → Stylus to disable conflicting double-tap or screenshot shortcuts.\n2. Keep \"Smart\" mode enabled for instant finger drawing when no stylus is paired.",
+        lenovoTitle = "Lenovo & Android 14+ Stylus (USI / MPP)",
+        lenovoBody = "1. On Android 14+, check Settings → Connected devices → Stylus to disable the default notes button shortcut.\n2. SwayInk natively handles standard hardware stylus button keycodes.",
+        detectedBadge = "THIS DEVICE"
+    ),
+    collab = CollabStrings(
+        button = "Co-Draw",
+        title = "Collaborative Drawing",
+        subtitle = "Draw together in real time across Android, Linux, and Windows (2–8 users)",
+        tabHost = "Host Room",
+        tabJoin = "Join Room",
+        displayNameLabel = "Your Name",
+        defaultGuestName = "Artist",
+        roomNameLabel = "Room Name",
+        maxParticipantsLabel = "Max Participants",
+        participantsFmt = { curr, max -> "$curr/$max users" },
+        portLabel = "TCP Port",
+        pinOptionalLabel = "Room PIN (Optional)",
+        hostStartBtn = "Start Room",
+        hostStopBtn = "Close Room",
+        leaveRoomBtn = "Leave Room",
+        joinAddressLabel = "Host IP:Port (e.g. 192.168.1.42:27182)",
+        joinBtn = "Join Room",
+        connecting = "Connecting...",
+        roomActiveTitle = "Live Session",
+        shareAddressHint = "Share address(es) with friends:",
+        internetTip = "Same-Wi-Fi rooms appear automatically. Over the internet, connect via Tailscale / ZeroTier IP or router port forwarding.",
+        nearbyRoomsTitle = "Nearby Rooms (LAN)",
+        noNearbyRooms = "No LAN rooms found yet. Enter IP:Port below to connect.",
+        hostBadge = "HOST",
+        copyBtn = "Copy",
+        copied = "Copied",
+        errRoomFull = "Room is full: maximum participant limit reached.",
+        errInvalidPin = "Incorrect room PIN.",
+        errConnectFailed = "Connection failed. Check IP address, port, and firewall.",
+        pinRequiredTag = "PIN"
+    ),
+    desktopShortcutsHint = "Ctrl+Z / Ctrl+Y • Space: Pan • Wheel: Zoom • B / E / I",
     brushCategories = mapOf(
         BrushCategory.KLASIK to "Classic",
         BrushCategory.ANIMASYONLU to "Animated",

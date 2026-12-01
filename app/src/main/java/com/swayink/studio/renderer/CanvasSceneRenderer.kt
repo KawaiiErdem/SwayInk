@@ -22,6 +22,7 @@ data class SceneRenderOptions(
     val frameIndexOverride: Int? = null,
     val liveStroke: Stroke? = null,
     val liveStrokeLayerId: String? = null,
+    val remoteLiveStrokes: List<Pair<String, Stroke>> = emptyList(),
     val maxStrokeOrder: Long? = null,
     val partialStrokeReveal: Float = 1f
 )
@@ -192,7 +193,8 @@ class CanvasSceneRenderer(
         val needsOffscreenLayer = layer.opacity < 0.99f ||
             layer.blendMode != LayerBlendMode.NORMAL ||
             layer.strokes.any { it.isEraser } ||
-            (options.liveStroke != null && options.liveStrokeLayerId == layer.id && options.liveStroke.isEraser)
+            (options.liveStroke != null && options.liveStrokeLayerId == layer.id && options.liveStroke.isEraser) ||
+            options.remoteLiveStrokes.any { it.first == layer.id && it.second.isEraser }
 
         val saveId = if (needsOffscreenLayer) {
             layerComposePaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
@@ -256,6 +258,18 @@ class CanvasSceneRenderer(
                     timeSec = timeSec,
                     loopDurationSec = document.loopDurationSec
                 )
+            }
+
+            for ((remoteLayerId, remoteStroke) in options.remoteLiveStrokes) {
+                if (remoteLayerId == layer.id) {
+                    strokeRenderer.drawStroke(
+                        canvas = canvas,
+                        stroke = remoteStroke,
+                        layerMotion = layer.motion,
+                        timeSec = timeSec,
+                        loopDurationSec = document.loopDurationSec
+                    )
+                }
             }
 
             canvas.restore()

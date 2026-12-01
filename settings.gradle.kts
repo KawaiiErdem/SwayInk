@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "SwayInk"
-include(":app")
+include(":shared", ":app", ":desktop")

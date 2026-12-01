@@ -1,0 +1,649 @@
+package com.swayink.studio.ui.editor
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.swayink.studio.core.collab.CollabRejectReason
+import com.swayink.studio.core.collab.CollabRole
+import com.swayink.studio.core.collab.CollabSessionSnapshot
+import com.swayink.studio.core.collab.DEFAULT_COLLAB_PARTICIPANTS
+import com.swayink.studio.core.collab.DEFAULT_COLLAB_PORT
+import com.swayink.studio.core.collab.MAX_COLLAB_PARTICIPANTS
+import com.swayink.studio.core.collab.MIN_COLLAB_PARTICIPANTS
+import com.swayink.studio.i18n.LocalStrings
+import com.swayink.studio.ui.theme.LocalStudioLayout
+import com.swayink.studio.ui.theme.LocalStudioSemanticColors
+import com.swayink.studio.ui.theme.StudioBadge
+import com.swayink.studio.ui.theme.StudioHairlineDivider
+import com.swayink.studio.ui.theme.StudioSectionHeader
+import com.swayink.studio.ui.theme.StudioSurfaceButton
+import com.swayink.studio.ui.theme.TabularLabelStyle
+import kotlinx.coroutines.delay
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CollabDialog(
+    collabState: CollabSessionSnapshot,
+    defaultDisplayName: String,
+    defaultRoomName: String,
+    onStartHost: (displayName: String, roomName: String, maxParticipants: Int, port: Int, pin: String) -> Unit,
+    onUpdateMaxParticipants: (Int) -> Unit,
+    onJoinRoom: (displayName: String, hostAddress: String, port: Int, pin: String) -> Unit,
+    onLeaveOrStop: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val semantic = LocalStudioSemanticColors.current
+    val s = LocalStrings.current
+    val layout = LocalStudioLayout.current
+    val clipboard = LocalClipboardManager.current
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var displayName by remember(defaultDisplayName) {
+        mutableStateOf(defaultDisplayName.ifBlank { s.collabDefaultGuestName })
+    }
+    var roomName by remember(defaultRoomName) {
+        mutableStateOf(defaultRoomName.ifBlank { "SwayInk Room" })
+    }
+    var maxParticipants by remember { mutableIntStateOf(DEFAULT_COLLAB_PARTICIPANTS) }
+    var hostPortText by remember { mutableStateOf(DEFAULT_COLLAB_PORT.toString()) }
+    var hostPin by remember { mutableStateOf("") }
+
+    var joinAddress by remember { mutableStateOf("") }
+    var joinPin by remember { mutableStateOf("") }
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(1800L)
+            copiedFeedback = false
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 540.dp)
+                .heightIn(max = (layout.heightDp * 0.92f).dp)
+                .padding(if (layout.isPhone) 12.dp else 20.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = cs.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(if (layout.isPhone) 16.dp else 22.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = s.collabTitle,
+                            color = cs.onSurface,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = s.collabSubtitle,
+                            color = cs.onSurfaceVariant,
+                            fontSize = 12.sp
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, s.close, tint = cs.onSurfaceVariant)
+                    }
+                }
+
+                if (collabState.isActive) {
+                    // Active Room UI (Host or Guest)
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = semantic.success.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Groups, null, tint = semantic.success)
+                                Column {
+                                    Text(
+                                        text = collabState.roomName.ifBlank { s.collabRoomActiveTitle },
+                                        color = cs.onSurface,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = s.collabParticipantsFmt(collabState.peers.size, collabState.maxParticipants),
+                                        style = TabularLabelStyle.copy(color = semantic.success, fontSize = 12.sp)
+                                    )
+                                }
+                            }
+                            if (collabState.pin.isNotBlank()) {
+                                StudioBadge(text = "${s.collabPinRequiredTag}: ${collabState.pin}", color = cs.tertiary)
+                            }
+                        }
+                    }
+
+                    if (collabState.role == CollabRole.HOST) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = s.collabShareAddressHint,
+                                color = cs.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            collabState.hostAddresses.forEach { ip ->
+                                val fullAddr = "$ip:${collabState.tcpPort}"
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = fullAddr,
+                                            style = TabularLabelStyle.copy(
+                                                color = cs.onSurface,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        )
+                                        StudioSurfaceButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(fullAddr))
+                                                copiedFeedback = true
+                                            },
+                                            icon = Icons.Outlined.ContentCopy,
+                                            label = if (copiedFeedback) s.collabCopied else s.collabCopyBtn,
+                                            height = 32.dp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        StudioSectionHeader(
+                            title = s.collabMaxParticipantsLabel,
+                            trailing = {
+                                Text(
+                                    text = "${collabState.maxParticipants}",
+                                    style = TabularLabelStyle.copy(color = cs.primary, fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        )
+                        ParticipantLimitChips(
+                            selected = collabState.maxParticipants,
+                            onSelect = onUpdateMaxParticipants
+                        )
+                    }
+
+                    StudioHairlineDivider()
+                    StudioSectionHeader(
+                        title = s.collabParticipantsFmt(collabState.peers.size, collabState.maxParticipants)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        collabState.peers.forEach { peer ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(peer.colorArgb))
+                                    )
+                                    Text(
+                                        text = peer.displayName,
+                                        color = cs.onSurface,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (peer.isHost) {
+                                        StudioBadge(text = s.collabHostBadge, color = cs.primary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.secondaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = s.collabInternetTip,
+                            color = cs.onSecondaryContainer,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+
+                    Button(
+                        onClick = onLeaveOrStop,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = cs.error,
+                            contentColor = cs.onError
+                        ),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                    ) {
+                        Text(
+                            text = if (collabState.role == CollabRole.HOST) s.collabHostStopBtn else s.collabLeaveRoomBtn,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
+                    // Offline UI: Host or Join tabs
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cs.surfaceContainer)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(s.collabTabHost, s.collabTabJoin).forEachIndexed { idx, label ->
+                            val selected = selectedTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) cs.primaryContainer else Color.Transparent)
+                                    .clickable { selectedTab = idx }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    val fieldColors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = cs.primary,
+                        unfocusedBorderColor = cs.surfaceContainerHighest,
+                        focusedContainerColor = cs.surfaceContainerHigh,
+                        unfocusedContainerColor = cs.surfaceContainerHigh,
+                        focusedTextColor = cs.onSurface,
+                        unfocusedTextColor = cs.onSurface
+                    )
+
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { displayName = it },
+                        label = { Text(s.collabDisplayNameLabel, fontSize = 12.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (selectedTab == 0) {
+                        OutlinedTextField(
+                            value = roomName,
+                            onValueChange = { roomName = it },
+                            label = { Text(s.collabRoomNameLabel, fontSize = 12.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        StudioSectionHeader(
+                            title = s.collabMaxParticipantsLabel,
+                            trailing = {
+                                Text(
+                                    text = "$maxParticipants",
+                                    style = TabularLabelStyle.copy(color = cs.primary, fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        )
+                        ParticipantLimitChips(
+                            selected = maxParticipants,
+                            onSelect = { maxParticipants = it }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = hostPortText,
+                                onValueChange = { raw -> hostPortText = raw.filter { it.isDigit() }.take(5) },
+                                label = { Text(s.collabPortLabel, fontSize = 12.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.weight(0.9f)
+                            )
+                            OutlinedTextField(
+                                value = hostPin,
+                                onValueChange = { hostPin = it.take(12) },
+                                label = { Text(s.collabPinOptionalLabel, fontSize = 12.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.weight(1.3f)
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = cs.secondaryContainer.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = s.collabInternetTip,
+                                color = cs.onSecondaryContainer,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val parsedPort = hostPortText.toIntOrNull()?.coerceIn(1024, 65535)
+                                    ?: DEFAULT_COLLAB_PORT
+                                onStartHost(
+                                    displayName.trim().ifBlank { s.collabDefaultGuestName },
+                                    roomName.trim().ifBlank { "SwayInk Room" },
+                                    maxParticipants,
+                                    parsedPort,
+                                    hostPin.trim()
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary
+                            ),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            Text(s.collabHostStartBtn, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        StudioSectionHeader(title = s.collabNearbyRoomsTitle)
+                        if (collabState.discoveredRooms.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = s.collabNoNearbyRooms,
+                                    color = cs.onSurfaceVariant,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                collabState.discoveredRooms.forEach { room ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = cs.surfaceContainerHigh,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                joinAddress = "${room.hostAddress}:${room.tcpPort}"
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Wifi, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = room.roomName,
+                                                    color = cs.onSurface,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${room.hostName} • ${room.hostAddress}:${room.tcpPort}",
+                                                    style = TabularLabelStyle.copy(fontSize = 10.5.sp),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (room.hasPin) {
+                                                StudioBadge(text = s.collabPinRequiredTag, color = cs.tertiary)
+                                            }
+                                            StudioBadge(text = "${room.currentCount}/${room.maxParticipants}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = joinAddress,
+                            onValueChange = { joinAddress = it },
+                            label = { Text(s.collabJoinAddressLabel, fontSize = 12.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = joinPin,
+                            onValueChange = { joinPin = it.take(12) },
+                            label = { Text(s.collabPinOptionalLabel, fontSize = 12.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        val errorText = when {
+                            collabState.rejectReason == CollabRejectReason.ROOM_FULL -> s.collabErrRoomFull
+                            collabState.rejectReason == CollabRejectReason.INVALID_PIN -> s.collabErrInvalidPin
+                            collabState.connectionFailed || collabState.rejectReason != null -> s.collabErrConnectFailed
+                            else -> null
+                        }
+                        if (errorText != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.error.copy(alpha = 0.16f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Outlined.ErrorOutline, null, tint = cs.error, modifier = Modifier.size(18.dp))
+                                    Text(errorText, color = cs.onSurface, fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                val (parsedIp, parsedPort) = parseHostPort(joinAddress)
+                                onJoinRoom(
+                                    displayName.trim().ifBlank { s.collabDefaultGuestName },
+                                    parsedIp,
+                                    parsedPort,
+                                    joinPin.trim()
+                                )
+                            },
+                            enabled = !collabState.isConnecting && joinAddress.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary
+                            ),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            if (collabState.isConnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = cs.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(s.collabConnecting, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Text(s.collabJoinBtn, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParticipantLimitChips(
+    selected: Int,
+    onSelect: (Int) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        (MIN_COLLAB_PARTICIPANTS..MAX_COLLAB_PARTICIPANTS).forEach { count ->
+            val isSelected = count == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isSelected) cs.primaryContainer else cs.surfaceContainerHigh)
+                    .clickable { onSelect(count) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "$count",
+                    color = if (isSelected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+private fun parseHostPort(input: String): Pair<String, Int> {
+    val clean = input.trim()
+    val lastColon = clean.lastIndexOf(':')
+    return if (lastColon > 0 && lastColon < clean.lastIndex) {
+        val host = clean.substring(0, lastColon).trim()
+        val port = clean.substring(lastColon + 1).trim().toIntOrNull()?.coerceIn(1, 65535)
+            ?: DEFAULT_COLLAB_PORT
+        host to port
+    } else {
+        clean to DEFAULT_COLLAB_PORT
+    }
+}

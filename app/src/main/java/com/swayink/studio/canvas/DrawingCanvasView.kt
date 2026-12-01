@@ -16,6 +16,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import androidx.input.motionprediction.MotionEventPredictor
+import com.swayink.studio.core.collab.RemoteCursorState
 import com.swayink.studio.core.engine.AdaptiveLayoutClassifier
 import com.swayink.studio.core.engine.BrushCatalog
 import com.swayink.studio.core.engine.BrushType
@@ -169,6 +170,23 @@ class DrawingCanvasView(
     var onPlaybackTimeTick: ((Float) -> Unit)? = null
     var onViewportChanged: ((Float) -> Unit)? = null
     var onCanvasInteractionStarted: (() -> Unit)? = null
+    var onLiveStrokeUpdated: ((Stroke?, Float, Float, Boolean) -> Unit)? = null
+
+    var remoteLiveStrokes: List<Pair<String, Stroke>> = emptyList()
+        set(value) {
+            if (field !== value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    var remoteCursors: List<RemoteCursorState> = emptyList()
+        set(value) {
+            if (field !== value) {
+                field = value
+                invalidate()
+            }
+        }
 
     private val sceneRenderer = CanvasSceneRenderer(imageCache)
     private val motionPredictor: MotionEventPredictor? = runCatching {
@@ -326,6 +344,21 @@ class DrawingCanvasView(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val remoteCursorRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val remoteCursorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val remoteCursorBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val remoteCursorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 11f * resources.displayMetrics.density
+    }
+    private val remoteBadgeRect = RectF()
+    private var lastLiveBroadcastMs = 0L
 
     init {
         isFocusable = true
@@ -1038,6 +1071,7 @@ class DrawingCanvasView(
             points = activeStrokePoints,
             createdOrder = document.maxStrokeOrder() + 1L
         )
+        emitLiveStrokeUpdate(force = true, x = pt.x, y = pt.y)
         notifyPenActivity()
         invalidate()
     }
@@ -1086,6 +1120,16 @@ class DrawingCanvasView(
         }
 
         activeStroke = activeStroke?.copy(points = activeStrokePoints)
+        emitLiveStrokeUpdate(force = false, x = current.x, y = current.y)
+    }
+
+    private fun emitLiveStrokeUpdate(force: Boolean, x: Float, y: Float) {
+        val cb = onLiveStrokeUpdated ?: return
+        val stroke = activeStroke ?: return
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastLiveBroadcastMs < 35L) return
+        lastLiveBroadcastMs = now
+        cb.invoke(stroke.copy(points = activeStrokePoints.toList()), x, y, true)
     }
 
     private fun addSmoothedPoint(raw: StrokePoint) {
@@ -1144,9 +1188,13 @@ class DrawingCanvasView(
 
     private fun commitLiveStroke() {
         val stroke = activeStroke
+        val lastPt = activeStrokePoints.lastOrNull()
         activeStroke = null
         activeStrokeIsStylus = false
         predictedPoints = emptyList()
+        if (lastPt != null) {
+            onLiveStrokeUpdated?.invoke(null, lastPt.x, lastPt.y, false)
+        }
         if (stroke != null && activeStrokePoints.isNotEmpty()) {
             val commitSpacing = minOf(stroke.baseSize * 0.42f, 2.8f / zoomScale.coerceAtLeast(0.5f))
                 .coerceIn(0.5f, 2.8f)
@@ -1163,10 +1211,14 @@ class DrawingCanvasView(
     }
 
     private fun cancelLiveStroke() {
+        val lastPt = activeStrokePoints.lastOrNull()
         activeStroke = null
         activeStrokeIsStylus = false
         activeStrokePoints.clear()
         predictedPoints = emptyList()
+        if (lastPt != null) {
+            onLiveStrokeUpdated?.invoke(null, lastPt.x, lastPt.y, false)
+        }
         notifyPenActivity()
         invalidate()
     }
@@ -1410,7 +1462,8 @@ class DrawingCanvasView(
                 showOnionSkin = !isPlaying,
                 frameIndexOverride = liveFrameIndex,
                 liveStroke = activeStroke,
-                liveStrokeLayerId = activeLayerId
+                liveStrokeLayerId = activeLayerId,
+                remoteLiveStrokes = remoteLiveStrokes
             )
         )
 
@@ -1483,13 +1536,46 @@ class DrawingCanvasView(
             drawHoverCursor(canvas)
         }
 
+        // Draw remote collaborators' cursors & name tags in screen space
+        if (remoteCursors.isNotEmpty()) {
+            drawRemoteCursors(canvas)
+        }
+
         // Draw Eyedropper color loupe
         if (isSamplingColor) {
             drawEyedropperLoupe(canvas)
         }
 
-        if (isPlaying || activeStroke != null || isDraggingPivot) {
+        if (isPlaying || activeStroke != null || isDraggingPivot || remoteLiveStrokes.isNotEmpty()) {
             postInvalidateOnAnimation()
+        }
+    }
+
+    private fun drawRemoteCursors(canvas: Canvas) {
+        val density = resources.displayMetrics.density
+        val padH = 7f * density
+        val padV = 3f * density
+        for (cursor in remoteCursors) {
+            canvasToScreen(cursor.canvasX, cursor.canvasY, scratchPointArr)
+            val sx = scratchPointArr[0]
+            val sy = scratchPointArr[1]
+            val ringR = ((cursor.brushSize * zoomScale) * 0.5f).coerceIn(5f * density, 48f * density)
+
+            remoteCursorRingPaint.strokeWidth = (if (cursor.isDrawing) 2.5f else 1.8f) * density
+            remoteCursorRingPaint.color = cursor.colorArgb
+            canvas.drawCircle(sx, sy, ringR, remoteCursorRingPaint)
+
+            remoteCursorFillPaint.color = cursor.colorArgb
+            canvas.drawCircle(sx, sy, 3.2f * density, remoteCursorFillPaint)
+
+            val label = cursor.displayName
+            val textW = remoteCursorTextPaint.measureText(label)
+            val bx = sx + ringR + 6f * density
+            val by = sy - 10f * density
+            remoteBadgeRect.set(bx, by - 12f * density, bx + textW + padH * 2f, by + padV * 2f)
+            remoteCursorBadgePaint.color = cursor.colorArgb
+            canvas.drawRoundRect(remoteBadgeRect, 8f * density, 8f * density, remoteCursorBadgePaint)
+            canvas.drawText(label, bx + padH, by + 1f * density, remoteCursorTextPaint)
         }
     }
 

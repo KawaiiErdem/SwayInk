@@ -1,5 +1,6 @@
 package com.swayink.studio.ui.editor
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -46,9 +47,11 @@ import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.MovieCreation
@@ -312,6 +315,9 @@ fun EditorScreen(
                     onPlaybackTimeTick = { t -> viewModel.setPlaybackTime(t) }
                     onViewportChanged = { scale -> viewModel.updateZoomPercent(scale) }
                     onCanvasInteractionStarted = { viewModel.dismissRadialMenu() }
+                    onLiveStrokeUpdated = { stroke, cx, cy, isDrawing ->
+                        viewModel.onLocalLiveStrokeUpdate(stroke, cx, cy, isDrawing)
+                    }
                 }
             },
             update = { view ->
@@ -335,6 +341,8 @@ fun EditorScreen(
                 view.isPivotOverlayVisible = state.openPanel == InspectorPanel.MOTION
                 view.isPivotEditMode = state.isPivotEditMode
                 view.isImageEditMode = state.isImageEditMode
+                view.remoteLiveStrokes = state.collabState.remoteLiveStrokes
+                view.remoteCursors = state.collabState.remoteCursors
             }
         )
 
@@ -456,6 +464,32 @@ fun EditorScreen(
                                 onDismissRequest = { showOverflowMenu = false },
                                 containerColor = cs.surfaceContainerHighest
                             ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        val collabLabel = if (state.collabState.isActive) {
+                                            "${s.collabButton} (${state.collabState.peers.size}/${state.collabState.maxParticipants})"
+                                        } else {
+                                            s.collabButton
+                                        }
+                                        Text(
+                                            collabLabel,
+                                            color = if (state.collabState.isActive) semantic.success else cs.onSurface,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (state.collabState.isActive) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.Groups,
+                                            null,
+                                            tint = if (state.collabState.isActive) semantic.success else cs.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.setShowCollabDialog(true)
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text(s.addPhotoBtn, color = cs.onSurface, fontSize = 13.sp) },
                                     leadingIcon = {
@@ -673,6 +707,15 @@ fun EditorScreen(
                                 contentPaddingHorizontal = 9.dp
                             )
                             StudioSurfaceButton(
+                                onClick = { viewModel.setShowCollabDialog(true) },
+                                selected = state.collabState.isActive,
+                                accent = if (state.collabState.isActive) semantic.success else null,
+                                icon = Icons.Outlined.Groups,
+                                label = if (state.collabState.isActive) "${state.collabState.peers.size}/${state.collabState.maxParticipants}" else null,
+                                height = 34.dp,
+                                contentPaddingHorizontal = 9.dp
+                            )
+                            StudioSurfaceButton(
                                 onClick = { viewModel.toggleFrameStrip() },
                                 selected = state.isFrameStripVisible,
                                 icon = Icons.Outlined.MovieCreation,
@@ -846,6 +889,18 @@ fun EditorScreen(
                             )
 
                             StudioSurfaceButton(
+                                onClick = { viewModel.setShowCollabDialog(true) },
+                                selected = state.collabState.isActive,
+                                accent = if (state.collabState.isActive) semantic.success else null,
+                                icon = Icons.Outlined.Groups,
+                                label = if (state.collabState.isActive) {
+                                    s.collabParticipantsFmt(state.collabState.peers.size, state.collabState.maxParticipants)
+                                } else {
+                                    s.collabButton
+                                }
+                            )
+
+                            StudioSurfaceButton(
                                 onClick = { viewModel.toggleFrameStrip() },
                                 selected = state.isFrameStripVisible,
                                 icon = Icons.Outlined.MovieCreation
@@ -874,6 +929,58 @@ fun EditorScreen(
                                 label = s.exportButton
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // One-time Samsung Air Command Guidance Pill
+        val isSamsungDevice = remember { Build.MANUFACTURER.equals("samsung", ignoreCase = true) }
+        AnimatedVisibility(
+            visible = isSamsungDevice && state.sessionStylusDetected && !state.spenSettings.hasSeenBrandStylusGuide,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = topBarHeight + topBarPadV * 2 + 6.dp, start = 14.dp, end = 14.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = cs.secondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = s.stylusGuideSamsungBanner,
+                        color = cs.onSecondaryContainer,
+                        fontSize = 11.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    StudioSurfaceButton(
+                        onClick = {
+                            viewModel.markBrandStylusGuideSeen()
+                            viewModel.setShowStylusGuideDialog(true)
+                        },
+                        selected = true,
+                        label = s.stylusGuideOpenBtn,
+                        height = 28.dp
+                    )
+                    IconButton(
+                        onClick = { viewModel.markBrandStylusGuideSeen() },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = s.close,
+                            tint = cs.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }
@@ -1176,7 +1283,34 @@ fun EditorScreen(
             settings = state.spenSettings,
             onUpdate = { viewModel.updateSPenSettings(it) },
             onOpenLanguagePicker = { viewModel.setShowLanguageDialog(true) },
+            onOpenStylusGuide = {
+                viewModel.setShowSPenSettings(false)
+                viewModel.setShowStylusGuideDialog(true)
+            },
             onDismiss = { viewModel.setShowSPenSettings(false) }
+        )
+    }
+
+    if (state.showStylusGuideDialog) {
+        StylusBrandGuideDialog(
+            onDismiss = { viewModel.setShowStylusGuideDialog(false) }
+        )
+    }
+
+    if (state.showCollabDialog) {
+        CollabDialog(
+            collabState = state.collabState,
+            defaultDisplayName = state.spenSettings.collabDisplayName,
+            defaultRoomName = state.document.name,
+            onStartHost = { name, room, maxP, port, pin ->
+                viewModel.startCollabHost(name, room, maxP, port, pin)
+            },
+            onUpdateMaxParticipants = { viewModel.updateCollabMaxParticipants(it) },
+            onJoinRoom = { name, host, port, pin ->
+                viewModel.joinCollabRoom(name, host, port, pin)
+            },
+            onLeaveOrStop = { viewModel.leaveOrStopCollab() },
+            onDismiss = { viewModel.setShowCollabDialog(false) }
         )
     }
 

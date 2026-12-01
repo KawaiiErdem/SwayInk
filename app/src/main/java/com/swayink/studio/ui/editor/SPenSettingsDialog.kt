@@ -21,7 +21,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.DropdownMenu
@@ -73,11 +75,13 @@ fun SPenSettingsDialog(
     settings: SPenSettings,
     onUpdate: (SPenSettings) -> Unit,
     onOpenLanguagePicker: () -> Unit,
+    onOpenStylusGuide: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
     val layout = LocalStudioLayout.current
+    var showLocalGuide by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -124,7 +128,9 @@ fun SPenSettingsDialog(
                                         lastDrawBrush = settings.lastDrawBrush,
                                         brushPresets = settings.brushPresets,
                                         savedRecentColors = settings.savedRecentColors,
-                                        savedActiveColorArgb = settings.savedActiveColorArgb
+                                        savedActiveColorArgb = settings.savedActiveColorArgb,
+                                        hasSeenBrandStylusGuide = settings.hasSeenBrandStylusGuide,
+                                        collabDisplayName = settings.collabDisplayName
                                     )
                                 )
                             },
@@ -146,6 +152,40 @@ fun SPenSettingsDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Brand Stylus & System Guide shortcut
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                if (onOpenStylusGuide != null) onOpenStylusGuide() else showLocalGuide = true
+                            },
+                        shape = RoundedCornerShape(16.dp),
+                        color = cs.primaryContainer.copy(alpha = 0.45f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(s.stylusGuideTitle, color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(s.stylusGuideSubtitle, color = cs.onSurfaceVariant, fontSize = 11.sp)
+                            }
+                            StudioSurfaceButton(
+                                onClick = {
+                                    if (onOpenStylusGuide != null) onOpenStylusGuide() else showLocalGuide = true
+                                },
+                                selected = true,
+                                icon = Icons.Outlined.Devices,
+                                label = s.stylusGuideOpenBtn,
+                                height = 34.dp
+                            )
+                        }
+                    }
+
                     // Language shortcut
                     Surface(
                         modifier = Modifier
@@ -402,6 +442,10 @@ fun SPenSettingsDialog(
                 }
             }
         }
+    }
+
+    if (showLocalGuide) {
+        StylusBrandGuideDialog(onDismiss = { showLocalGuide = false })
     }
 }
 

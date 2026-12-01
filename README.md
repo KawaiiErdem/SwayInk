@@ -1,66 +1,60 @@
 # SwayInk
 
-SwayInk (v1.1.5) is an open-source, native Android animated drawing and motion studio engineered with automatic adaptive layouts for Android phones (portrait & landscape), stylus workflows, and large-screen tablets.
+SwayInk (v1.2.0) is an open-source, cross-platform animated drawing, collaborative Co-Draw, and motion studio for **Android** (phones & tablets with S Pen / stylus support), **Linux**, and **Windows**.
 
-It brings together instant procedural stroke animation ("boiling line" / wiggle art), stackable pivot-anchored layer transforms, trace-ready photo layers, frame-by-frame animation with onion skinning, continuous crash-safe autosave, 5-language in-app localization, in-app GitHub release updates, and watermark-free multi-format export.
+It combines instant procedural stroke animation ("boiling line" / wiggle art), stackable pivot-anchored layer transforms, trace-ready photo layers, frame-by-frame animation with onion skinning, **real-time Co-Draw for 2–8 participants** (default 4) across Android, Linux, and Windows, multi-brand stylus system guidance, 5-language localization, atomic autosave, and watermark-free export.
 
 ## Key Capabilities
 
-### 1. S Pen, Stylus & Touch-Friendly Tablet Input
-- **Smart Input Detection (`AUTO_SMART` default):** Non-stylus tablets (e.g., Honor Pad, standard Android tablets) draw smoothly with touch right out of the box, while palm rejection automatically activates as soon as a stylus/S Pen event is detected. Users can also switch manually between *Auto Smart*, *Finger + Stylus*, and *Stylus Only* directly from the canvas rail or settings.
-- **Conflict-Free Cross-Brand Radial Triggers:** Works seamlessly on Samsung (Air Command), Xiaomi, Honor, Lenovo, and Android 14+ tablets without mandatory system setting changes—offering Smart Button Tap + Screen (tap for Radial Menu, drag for hold action), palm-protected 1-Finger Long-Press Radial Menu, and full Android 14+ hardware keycode support (`KEYCODE_STYLUS_BUTTON_PRIMARY` / `SECONDARY` / `TAIL`).
-- **Full Stylus Hardware Pipeline:** Pressure curve (`gamma`), tilt & orientation response, air-hover brush preview with tilt indicator, and `androidx.input:input-motionprediction` low-latency tip prediction.
-- **Customizable S Pen Button Actions:** Assign independent actions for hover button press, touch-hold button press, and optional hover double-click (Radial Quick Menu, Temporary Eraser, Brush/Eraser Toggle, Eyedropper, Undo/Redo, Color Panel, Layer Motion, Play/Pause, Canvas Pan).
-- **Animated Radial Quick Menu:** 8-slot circular menu blooming at the cursor with both *Tap-to-Select* and *Hold-and-Release* modes, including quick *Add Photo* access and customizable slot assignments.
-- **Multi-Touch Gestures & Ergonomics:** 2-finger pan/zoom/magnetic-snap rotation, 2-finger tap Undo, 3-finger tap Redo, left-handed mirror mode, and auto-fading blurred top controls while drawing.
+### 1. Real-Time Collaborative Drawing (Co-Draw · 2–8 Participants)
+- **Cross-Platform Rooms:** Draw together simultaneously across **Android**, **Linux**, and **Windows** using a shared protocol over local Wi-Fi / LAN (UDP auto-discovery on port `27183`) or direct `IP:Port` TCP (`27182`, compatible with VPN / mesh tunnels such as Tailscale or ZeroTier).
+- **Flexible Participant Cap (Default 4, Adjustable 2–8):** Choose 2 to 8 artists when opening a room, or update the participant limit live while hosting.
+- **Per-Peer Sync & Undo:** Streams live stroke previews and named peer cursors with optional room PIN protection, full document sync on join, and per-artist stroke undo without reverting other participants' work.
 
-### 2. Photo Reference & Tracing Layers
-- **Import from Device Gallery:** Attach photos directly onto any layer via Android Photo Picker (`PickVisualMedia`), stored locally in project `assets/` with software decoding and capped 2048px memory-safe dimensions.
-- **Interactive Layer Photo Controls:** Toggle canvas drag positioning, adjust scale, rotation, opacity, snap/fit to canvas, or remove the image cleanly—while drawing strokes above or on separate layers and exporting seamlessly into PNG/JPG/GIF/MP4.
+### 2. Multi-Brand Stylus Guidance & Smart Tablet/Phone Input (Android)
+- **Built-In Brand & OS Stylus Guide:** One-tap system settings launcher and step-by-step instructions covering **Samsung S Pen (Air Command / Air Actions)**, **Xiaomi Smart Pen**, **Honor / Huawei Pencil**, and **Lenovo / Android 14+ USI** stylus button & hover conflicts, plus a one-time dismissible tip banner when a Samsung device is detected.
+- **Smart Input Detection (`AUTO_SMART` default):** Non-stylus tablets and phones draw smoothly with touch right out of the box, while palm rejection automatically activates when a stylus/S Pen event arrives.
+- **Full Stylus Hardware Pipeline:** Pressure curve (`gamma`), tilt & orientation response, air-hover brush preview, `input-motionprediction` low-latency prediction, 8-slot Radial Quick Menu, multi-touch gestures, and left-handed mode.
 
-### 3. Layer Motion & Pivot Animation Engine
-- **Interactive Pivot Anchors:** Place a layer's pivot point visually on the canvas (e.g., fixing an elbow or joint) or snap to layer bounds (including photo layers) or canvas center.
-- **7 Stackable Procedural Effects:** Combine **Swing**, **Bounce** (with squash & stretch), **Zoom Pulse**, **Float**, **Shake**, **Spin**, and **Orbit** with configurable intensity, integer loop cycles, phase offset, easing (`Sine`, `Spring`, `Linear`, `Snap`), and direction.
-- **Per-Layer Boiling Lines:** Independent boil amplitude, FPS, and loop frame counts that seamlessly wrap at loop boundaries.
-- **Multi-Frame & Onion Skin:** Collapsible bottom frame strip for classic frame-by-frame work alongside procedural layer motion.
+### 3. Native Desktop Studio (Linux & Windows)
+- **Compose Multiplatform Desktop + Skiko:** Dedicated `:desktop` application sharing the exact pure-Kotlin `:shared` engine, 20 procedural & expressive brushes, motion transforms, GIF encoder, Co-Draw engine, 8 Material You tonal themes, and 5 languages (`TR`, `EN`, `JA`, `ZH`, `RU`).
+- **Desktop Ergonomics & Shortcuts:** Mouse + drawing tablet pressure support, scroll-wheel cursor zoom, middle/right/`Space`+drag canvas pan, photo reference import, native Open/Save dialogs for PNG, JPG, and Animated GIF export, and keyboard shortcuts (`Ctrl+Z` / `Ctrl+Y` / `B` / `E` / `I` / `[` `]` / `0` / `Space`).
 
-### 4. 20 Procedural & Expressive Brushes
-- **Classic:** Graphite Pencil, Ink G-Pen, Wax Crayon, Charcoal, Chisel Marker, Watercolor Wash.
-- **Animated:** Wiggle Ink, Wave Liquid, Pulse Breath, Frame Echo, Electric Neon, Sparkle Dust, Chromatic Flow, Bubble Pop, Marching Stitch, Flame Ember, Orbit Ribbon.
-- **Effects & Erasers:** Pixel Retro, Hard Eraser, Soft Eraser.
-
-### 5. 5-Language Instant Localization & Borderless Material You UI
-- Switch interface language live without restarting the app: **Türkçe (`tr`)**, **English (`en`)**, **日本語 (`ja`)**, **简体中文 (`zh`)**, and **Русский (`ru`)**.
-- Borderless Material 3 tonal palette presets (Sakura, Mint, Green, Ocean, Lavender, Peach, Charcoal, Dynamic System) with custom canvas background color picker.
-
-### 6. Continuous Autosave, Watermark-Free Export & In-App Updates
-- **Crash-Safe Persistence:** Atomic write-and-sync (`project.json`, `assets/`, and `thumbnail.png`).
-- **Watermark-Free Export:** Hardware-accelerated H.264 MP4 (`MediaCodec` + `MediaMuxer`), pure-Kotlin GIF89a with alpha transparency, stroke-replay Timelapse MP4, and PNG/JPG stills.
-- **In-App GitHub Updater:** Check GitHub Releases (`KawaiiErdem/SwayInk` by default, or any `owner/repo`), review changelogs, download signed `.apk` assets directly inside the gallery/settings, and launch Android's package installer via `FileProvider`.
+### 4. Layer Motion, Frame Animation & 20 Brushes
+- **20 Procedural & Expressive Brushes:**
+  - **Classic:** Graphite Pencil, Ink G-Pen, Wax Crayon, Charcoal, Chisel Marker, Watercolor Wash.
+  - **Animated:** Wiggle Ink, Wave Liquid, Pulse Breath, Frame Echo, Electric Neon, Sparkle Dust, Chromatic Flow, Bubble Pop, Marching Stitch, Flame Ember, Orbit Ribbon.
+  - **Effects & Erasers:** Pixel Retro, Hard Eraser, Soft Eraser.
+- **Pivot-Anchored Transforms & Boiling Lines:** Stack **Swing**, **Bounce**, **Zoom Pulse**, **Float**, **Shake**, **Spin**, and **Orbit** alongside per-layer boiling lines, multi-frame animation, and onion skinning.
 
 ## Architecture
 
-- `com.swayink.studio.core.engine`: Pure Kotlin data models (`LayerImage`, `SPenSettings`, `AppLanguage`, `InputDrawMode`), brush catalog, deterministic boil & layer pivot math (`MotionMath`), stroke stabilizer, and S Pen settings with zero `android.*` dependencies.
-- `com.swayink.studio.i18n`: Complete 5-language `StudioStrings` composition-local dictionary (`TR`, `EN`, `JA`, `ZH`, `RU`).
-- `com.swayink.studio.renderer`: Unified 120Hz Android Canvas scene, LRU-cached image layer drawer (`ProjectImageCache`), and 20-brush renderer shared across live editing, previews, thumbnails, and exports.
-- `com.swayink.studio.canvas`: Hardware-accelerated `DrawingCanvasView` handling S Pen hover, prediction, smart palm rejection, viewport matrices, image drag mode, pivot dragging, and eyedropper sampling.
-- `com.swayink.studio.update`: `SemVerComparator` and `AppUpdater` for checking and installing GitHub Release APKs.
-- `com.swayink.studio.export`: `GifEncoder`, `Mp4VideoEncoder`, and `MediaExportManager` with `MediaStore` + `FileProvider` sharing.
-- `com.swayink.studio.data`: Atomic file persistence for projects, photo assets, and preferences.
+Multi-module Gradle build (`:shared`, `:app`, `:desktop`):
 
-## Building & Signing
+- `shared` (`com.swayink.studio.core.*`, `i18n`, `export`): Pure Kotlin models, 20-brush catalog, `MotionMath`, `StrokeSmoother`, `ColorMath`, pure-Kotlin `GifEncoder`, `ExportConfig`, 5-language `StudioStrings`, and cross-platform TCP/UDP Co-Draw (`CollabRoomHost`, `CollabRoomClient`, `LanRoomDiscovery`, `NetworkAddressHelper`). Zero `android.*` dependencies.
+- `app`: Android application (API 26–35) with hardware-accelerated Canvas renderer, S Pen hardware pipeline, multi-brand stylus guide (`StylusBrandGuideDialog`), Android Co-Draw UI, MP4/GIF/PNG/JPG export, and in-app GitHub updater.
+- `desktop`: Compose Multiplatform Desktop application with Skia/Skiko renderer (`DesktopBrushStrokeRenderer`, `DesktopSceneRenderer`), cross-platform storage (`%APPDATA%\SwayInk` / `~/.local/share/swayink`), Co-Draw host/client, and native desktop packagers.
 
-Requires Android SDK (API 35) and JDK 17+.
+## Building & Packaging
+
+Requires JDK 17+ and Android SDK (API 35) for Android builds.
 
 ```bash
-./gradlew testDebugUnitTest assembleRelease --no-daemon
+# Run shared unit tests, Android unit tests, and Desktop tests
+./gradlew :shared:test :app:testDebugUnitTest :desktop:test --no-daemon
+
+# Build Android release APK
+./gradlew :app:assembleRelease --no-daemon
+
+# Build Desktop distributable app & standalone uberjar for the current OS (Linux / Windows)
+./gradlew :desktop:createDistributable :desktop:packageUberJarForCurrentOS --no-daemon
 ```
 
-Signed release APK output (when `signing/keystore.properties` or `SWAYINK_KEYSTORE_*` environment variables are configured):
-`app/build/outputs/apk/release/SwayInk-v1.1.5-release.apk`
+Signed Android release APK output (when `signing/keystore.properties` or `SWAYINK_KEYSTORE_*` environment variables are configured):
+- `app/build/outputs/apk/release/SwayInk-v1.2.0-release.apk`
 
-For automated GitHub Releases on `v*` tag pushes (`.github/workflows/release.yml`), optionally configure repository secrets:
-- `SWAYINK_KEYSTORE_BASE64`
-- `SWAYINK_STORE_PASSWORD`
-- `SWAYINK_KEY_ALIAS`
-- `SWAYINK_KEY_PASSWORD`
+Desktop outputs (current OS):
+- App bundle (`SwayInk` binary / `SwayInk.exe` + runtime): `desktop/build/compose/binaries/main/app/SwayInk/`
+- Standalone runnable JAR: `desktop/build/compose/jars/`
+
+Tag pushes matching `v*` automatically build and attach Android APK, Linux `.tar.gz` + `.jar`, and Windows `.zip` (`.exe` bundle) + `.jar` assets via `.github/workflows/release.yml`.
