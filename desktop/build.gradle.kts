@@ -46,7 +46,7 @@ tasks.register<Jar>("packageWindowsUberJar") {
     group = "compose desktop"
     description = "Packages a Windows x64 runnable UberJAR including Skiko Windows natives"
     dependsOn(tasks.named("jar"))
-    archiveFileName.set("SwayInk-windows-x64-1.2.0.jar")
+    archiveFileName.set("SwayInk-windows-x64-1.2.1.jar")
     destinationDirectory.set(layout.buildDirectory.dir("compose/jars"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
@@ -75,7 +75,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Deb, TargetFormat.Msi, TargetFormat.Exe)
             packageName = "SwayInk"
-            packageVersion = "1.2.0"
+            packageVersion = "1.2.1"
             description = "SwayInk Animated Drawing & Motion Studio"
             vendor = "SwayInk Studio"
         }

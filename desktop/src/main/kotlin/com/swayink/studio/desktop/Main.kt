@@ -40,7 +40,7 @@ fun main() = application {
             exitApplication()
         },
         state = windowState,
-        title = "SwayInk Studio 1.2.0",
+        title = "SwayInk Studio 1.2.1",
         onPreviewKeyEvent = { event ->
             val inEditor = controller.editorState.value.document != null
             if (!inEditor) {
