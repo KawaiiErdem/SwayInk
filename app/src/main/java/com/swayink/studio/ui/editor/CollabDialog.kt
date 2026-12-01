@@ -5,8 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +23,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.swayink.studio.core.collab.CollabConnectionMode
 import com.swayink.studio.core.collab.CollabRejectReason
 import com.swayink.studio.core.collab.CollabRole
 import com.swayink.studio.core.collab.CollabSessionSnapshot
@@ -72,15 +72,16 @@ import com.swayink.studio.ui.theme.StudioSurfaceButton
 import com.swayink.studio.ui.theme.TabularLabelStyle
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CollabDialog(
     collabState: CollabSessionSnapshot,
     defaultDisplayName: String,
     defaultRoomName: String,
-    onStartHost: (displayName: String, roomName: String, maxParticipants: Int, port: Int, pin: String) -> Unit,
+    onStartInternetHost: (displayName: String, roomName: String, maxParticipants: Int, pin: String) -> Unit,
+    onJoinInternetRoom: (displayName: String, roomCode: String, pin: String) -> Unit,
+    onStartLanHost: (displayName: String, roomName: String, maxParticipants: Int, port: Int, pin: String) -> Unit,
+    onJoinLanRoom: (displayName: String, hostAddress: String, port: Int, pin: String) -> Unit,
     onUpdateMaxParticipants: (Int) -> Unit,
-    onJoinRoom: (displayName: String, hostAddress: String, port: Int, pin: String) -> Unit,
     onLeaveOrStop: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -90,6 +91,7 @@ fun CollabDialog(
     val layout = LocalStudioLayout.current
     val clipboard = LocalClipboardManager.current
 
+    var connectionMode by remember { mutableStateOf(CollabConnectionMode.INTERNET_RELAY) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var displayName by remember(defaultDisplayName) {
         mutableStateOf(defaultDisplayName.ifBlank { s.collabDefaultGuestName })
@@ -101,6 +103,7 @@ fun CollabDialog(
     var hostPortText by remember { mutableStateOf(DEFAULT_COLLAB_PORT.toString()) }
     var hostPin by remember { mutableStateOf("") }
 
+    var joinRoomCode by remember { mutableStateOf("") }
     var joinAddress by remember { mutableStateOf("") }
     var joinPin by remember { mutableStateOf("") }
     var copiedFeedback by remember { mutableStateOf(false) }
@@ -155,7 +158,6 @@ fun CollabDialog(
                 }
 
                 if (collabState.isActive) {
-                    // Active Room UI (Host or Guest)
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = semantic.success.copy(alpha = 0.14f),
@@ -173,7 +175,15 @@ fun CollabDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Outlined.Groups, null, tint = semantic.success)
+                                Icon(
+                                    if (collabState.connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                                        Icons.Outlined.Public
+                                    } else {
+                                        Icons.Outlined.Groups
+                                    },
+                                    null,
+                                    tint = semantic.success
+                                )
                                 Column {
                                     Text(
                                         text = collabState.roomName.ifBlank { s.collabRoomActiveTitle },
@@ -195,7 +205,48 @@ fun CollabDialog(
                         }
                     }
 
-                    if (collabState.role == CollabRole.HOST) {
+                    if (collabState.connectionMode == CollabConnectionMode.INTERNET_RELAY && collabState.roomCode.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = s.collabShareRoomCodeHint,
+                                color = cs.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = cs.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = collabState.roomCode,
+                                        style = TabularLabelStyle.copy(
+                                            color = cs.onPrimaryContainer,
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.4.sp
+                                        )
+                                    )
+                                    StudioSurfaceButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(collabState.roomCode))
+                                            copiedFeedback = true
+                                        },
+                                        icon = Icons.Outlined.ContentCopy,
+                                        label = if (copiedFeedback) s.collabCopied else s.collabCopyBtn,
+                                        height = 34.dp
+                                    )
+                                }
+                            }
+                        }
+                    } else if (collabState.role == CollabRole.HOST) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = s.collabShareAddressHint,
@@ -238,7 +289,9 @@ fun CollabDialog(
                                 }
                             }
                         }
+                    }
 
+                    if (collabState.role == CollabRole.HOST) {
                         StudioSectionHeader(
                             title = s.collabMaxParticipantsLabel,
                             trailing = {
@@ -293,20 +346,6 @@ fun CollabDialog(
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = cs.secondaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = s.collabInternetTip,
-                            color = cs.onSecondaryContainer,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-
                     Button(
                         onClick = onLeaveOrStop,
                         colors = ButtonDefaults.buttonColors(
@@ -324,7 +363,30 @@ fun CollabDialog(
                         )
                     }
                 } else {
-                    // Offline UI: Host or Join tabs
+                    // Connection Mode Selector: Internet Room Code (Default) vs Local Wi-Fi
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StudioSurfaceButton(
+                            onClick = { connectionMode = CollabConnectionMode.INTERNET_RELAY },
+                            selected = connectionMode == CollabConnectionMode.INTERNET_RELAY,
+                            icon = Icons.Outlined.Public,
+                            label = s.collabModeInternet,
+                            modifier = Modifier.weight(1f),
+                            height = 38.dp
+                        )
+                        StudioSurfaceButton(
+                            onClick = { connectionMode = CollabConnectionMode.LOCAL_LAN },
+                            selected = connectionMode == CollabConnectionMode.LOCAL_LAN,
+                            icon = Icons.Outlined.Wifi,
+                            label = s.collabModeLocalLan,
+                            modifier = Modifier.weight(1f),
+                            height = 38.dp
+                        )
+                    }
+
+                    // Host / Join Tabs
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -398,19 +460,7 @@ fun CollabDialog(
                             onSelect = { maxParticipants = it }
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = hostPortText,
-                                onValueChange = { raw -> hostPortText = raw.filter { it.isDigit() }.take(5) },
-                                label = { Text(s.collabPortLabel, fontSize = 12.sp) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = fieldColors,
-                                modifier = Modifier.weight(0.9f)
-                            )
+                        if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
                             OutlinedTextField(
                                 value = hostPin,
                                 onValueChange = { hostPin = it.take(12) },
@@ -418,8 +468,32 @@ fun CollabDialog(
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = fieldColors,
-                                modifier = Modifier.weight(1.3f)
+                                modifier = Modifier.fillMaxWidth()
                             )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = hostPortText,
+                                    onValueChange = { raw -> hostPortText = raw.filter { it.isDigit() }.take(5) },
+                                    label = { Text(s.collabPortLabel, fontSize = 12.sp) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(0.9f)
+                                )
+                                OutlinedTextField(
+                                    value = hostPin,
+                                    onValueChange = { hostPin = it.take(12) },
+                                    label = { Text(s.collabPinOptionalLabel, fontSize = 12.sp) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(1.3f)
+                                )
+                            }
                         }
 
                         Surface(
@@ -428,7 +502,11 @@ fun CollabDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = s.collabInternetTip,
+                                text = if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                                    s.collabInternetReadyTip
+                                } else {
+                                    s.collabInternetTip
+                                },
                                 color = cs.onSecondaryContainer,
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,
@@ -436,18 +514,23 @@ fun CollabDialog(
                             )
                         }
 
+                        if (collabState.connectionFailed) {
+                            CollabErrorBanner(s.collabErrConnectFailed)
+                        }
+
                         Button(
                             onClick = {
-                                val parsedPort = hostPortText.toIntOrNull()?.coerceIn(1024, 65535)
-                                    ?: DEFAULT_COLLAB_PORT
-                                onStartHost(
-                                    displayName.trim().ifBlank { s.collabDefaultGuestName },
-                                    roomName.trim().ifBlank { "SwayInk Room" },
-                                    maxParticipants,
-                                    parsedPort,
-                                    hostPin.trim()
-                                )
+                                val cleanName = displayName.trim().ifBlank { s.collabDefaultGuestName }
+                                val cleanRoom = roomName.trim().ifBlank { "SwayInk Room" }
+                                if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                                    onStartInternetHost(cleanName, cleanRoom, maxParticipants, hostPin.trim())
+                                } else {
+                                    val parsedPort = hostPortText.toIntOrNull()?.coerceIn(1024, 65535)
+                                        ?: DEFAULT_COLLAB_PORT
+                                    onStartLanHost(cleanName, cleanRoom, maxParticipants, parsedPort, hostPin.trim())
+                                }
                             },
+                            enabled = !collabState.isConnecting,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = cs.primary,
                                 contentColor = cs.onPrimary
@@ -457,124 +540,151 @@ fun CollabDialog(
                                 .fillMaxWidth()
                                 .height(46.dp)
                         ) {
-                            Text(s.collabHostStartBtn, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            if (collabState.isConnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = cs.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(s.collabConnecting, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Text(s.collabHostStartBtn, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     } else {
-                        StudioSectionHeader(title = s.collabNearbyRoomsTitle)
-                        if (collabState.discoveredRooms.isEmpty()) {
-                            Surface(
+                        if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                            OutlinedTextField(
+                                value = joinRoomCode,
+                                onValueChange = { raw -> joinRoomCode = raw.uppercase().take(10) },
+                                label = { Text(s.collabRoomCodeLabel, fontSize = 12.sp) },
+                                placeholder = { Text(s.collabRoomCodePlaceholder) },
+                                singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
-                                color = cs.surfaceContainerHigh,
+                                colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = s.collabNoNearbyRooms,
-                                    color = cs.onSurfaceVariant,
-                                    fontSize = 11.5.sp,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
+                            )
+
+                            OutlinedTextField(
+                                value = joinPin,
+                                onValueChange = { joinPin = it.take(12) },
+                                label = { Text(s.collabPinOptionalLabel, fontSize = 12.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                collabState.discoveredRooms.forEach { room ->
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = cs.surfaceContainerHigh,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                joinAddress = "${room.hostAddress}:${room.tcpPort}"
-                                            }
-                                    ) {
-                                        Row(
+                            StudioSectionHeader(title = s.collabNearbyRoomsTitle)
+                            if (collabState.discoveredRooms.isEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = s.collabNoNearbyRooms,
+                                        color = cs.onSurfaceVariant,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    collabState.discoveredRooms.forEach { room ->
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = cs.surfaceContainerHigh,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    joinAddress = "${room.hostAddress}:${room.tcpPort}"
+                                                }
                                         ) {
-                                            Icon(Icons.Outlined.Wifi, null, tint = cs.primary, modifier = Modifier.size(18.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = room.roomName,
-                                                    color = cs.onSurface,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${room.hostName} • ${room.hostAddress}:${room.tcpPort}",
-                                                    style = TabularLabelStyle.copy(fontSize = 10.5.sp),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(Icons.Outlined.Wifi, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = room.roomName,
+                                                        color = cs.onSurface,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${room.hostName} • ${room.hostAddress}:${room.tcpPort}",
+                                                        style = TabularLabelStyle.copy(fontSize = 10.5.sp),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (room.hasPin) {
+                                                    StudioBadge(text = s.collabPinRequiredTag, color = cs.tertiary)
+                                                }
+                                                StudioBadge(text = "${room.currentCount}/${room.maxParticipants}")
                                             }
-                                            if (room.hasPin) {
-                                                StudioBadge(text = s.collabPinRequiredTag, color = cs.tertiary)
-                                            }
-                                            StudioBadge(text = "${room.currentCount}/${room.maxParticipants}")
                                         }
                                     }
                                 }
                             }
+
+                            OutlinedTextField(
+                                value = joinAddress,
+                                onValueChange = { joinAddress = it },
+                                label = { Text(s.collabJoinAddressLabel, fontSize = 12.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            OutlinedTextField(
+                                value = joinPin,
+                                onValueChange = { joinPin = it.take(12) },
+                                label = { Text(s.collabPinOptionalLabel, fontSize = 12.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
-
-                        OutlinedTextField(
-                            value = joinAddress,
-                            onValueChange = { joinAddress = it },
-                            label = { Text(s.collabJoinAddressLabel, fontSize = 12.sp) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        OutlinedTextField(
-                            value = joinPin,
-                            onValueChange = { joinPin = it.take(12) },
-                            label = { Text(s.collabPinOptionalLabel, fontSize = 12.sp) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            modifier = Modifier.fillMaxWidth()
-                        )
 
                         val errorText = when {
                             collabState.rejectReason == CollabRejectReason.ROOM_FULL -> s.collabErrRoomFull
                             collabState.rejectReason == CollabRejectReason.INVALID_PIN -> s.collabErrInvalidPin
+                            collabState.rejectReason == CollabRejectReason.ROOM_NOT_FOUND -> s.collabErrRoomNotFound
                             collabState.connectionFailed || collabState.rejectReason != null -> s.collabErrConnectFailed
                             else -> null
                         }
                         if (errorText != null) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = cs.error.copy(alpha = 0.16f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Outlined.ErrorOutline, null, tint = cs.error, modifier = Modifier.size(18.dp))
-                                    Text(errorText, color = cs.onSurface, fontSize = 12.sp)
-                                }
-                            }
+                            CollabErrorBanner(errorText)
+                        }
+
+                        val canJoin = if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                            joinRoomCode.isNotBlank()
+                        } else {
+                            joinAddress.isNotBlank()
                         }
 
                         Button(
                             onClick = {
-                                val (parsedIp, parsedPort) = parseHostPort(joinAddress)
-                                onJoinRoom(
-                                    displayName.trim().ifBlank { s.collabDefaultGuestName },
-                                    parsedIp,
-                                    parsedPort,
-                                    joinPin.trim()
-                                )
+                                val cleanName = displayName.trim().ifBlank { s.collabDefaultGuestName }
+                                if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                                    onJoinInternetRoom(cleanName, joinRoomCode.trim(), joinPin.trim())
+                                } else {
+                                    val (parsedIp, parsedPort) = parseHostPort(joinAddress)
+                                    onJoinLanRoom(cleanName, parsedIp, parsedPort, joinPin.trim())
+                                }
                             },
-                            enabled = !collabState.isConnecting && joinAddress.isNotBlank(),
+                            enabled = !collabState.isConnecting && canJoin,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = cs.primary,
                                 contentColor = cs.onPrimary
@@ -599,6 +709,25 @@ fun CollabDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CollabErrorBanner(errorText: String) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cs.error.copy(alpha = 0.16f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Outlined.ErrorOutline, null, tint = cs.error, modifier = Modifier.size(18.dp))
+            Text(errorText, color = cs.onSurface, fontSize = 12.sp)
         }
     }
 }

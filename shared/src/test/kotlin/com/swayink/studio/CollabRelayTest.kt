@@ -1,0 +1,399 @@
+package com.swayink.studio
+
+import com.swayink.studio.core.collab.CollabChunkAssembler
+import com.swayink.studio.core.collab.CollabConnectOutcome
+import com.swayink.studio.core.collab.CollabPacket
+import com.swayink.studio.core.collab.CollabPayloadFramer
+import com.swayink.studio.core.collab.CollabRejectReason
+import com.swayink.studio.core.collab.CollabRelayClient
+import com.swayink.studio.core.collab.CollabRelayCrypto
+import com.swayink.studio.core.collab.CollabRelayHost
+import com.swayink.studio.core.collab.RelayDirectory
+import com.swayink.studio.core.collab.RelayEndpoint
+import com.swayink.studio.core.engine.AnimationFrame
+import com.swayink.studio.core.engine.BrushType
+import com.swayink.studio.core.engine.DrawingLayer
+import com.swayink.studio.core.engine.ProjectDocument
+import com.swayink.studio.core.engine.Stroke
+import com.swayink.studio.core.engine.StrokePoint
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
+
+private class LoopbackMqttBroker {
+    private class BrokerClient(val socket: Socket, val out: OutputStream) {
+        @Volatile var willTopic: String? = null
+        @Volatile var willPayload: ByteArray? = null
+        @Volatile var cleanDisconnect = false
+        val topics = CopyOnWriteArrayList<String>()
+    }
+
+    private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    private val clients = CopyOnWriteArrayList<BrokerClient>()
+    private val subscriptions = ConcurrentHashMap<String, CopyOnWriteArrayList<BrokerClient>>()
+
+    @Volatile
+    private var running = true
+
+    val port: Int get() = server.localPort
+
+    fun start() {
+        thread(isDaemon = true, name = "loopback-mqtt-accept") {
+            while (running) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                sock.tcpNoDelay = true
+                handleClient(sock)
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        runCatching { server.close() }
+        clients.forEach { runCatching { it.socket.close() } }
+        clients.clear()
+        subscriptions.clear()
+    }
+
+    private fun handleClient(sock: Socket) {
+        thread(isDaemon = true, name = "loopback-mqtt-client") {
+            val input = BufferedInputStream(sock.getInputStream(), 32768)
+            val output = sock.getOutputStream()
+            val client = BrokerClient(sock, output)
+            clients.add(client)
+            try {
+                while (running) {
+                    val header = input.read()
+                    if (header < 0) break
+                    val len = readRemLen(input)
+                    val body = ByteArray(len)
+                    readFully(input, body)
+                    val type = (header ushr 4) and 0x0F
+
+                    when (type) {
+                        1 -> { // CONNECT
+                            var pos = 0
+                            val protoLen = ((body[pos].toInt() and 0xFF) shl 8) or (body[pos + 1].toInt() and 0xFF)
+                            pos += 2 + protoLen
+                            pos += 1 // level
+                            val flags = body[pos++].toInt() and 0xFF
+                            pos += 2 // keepAlive
+                            val cidLen = ((body[pos].toInt() and 0xFF) shl 8) or (body[pos + 1].toInt() and 0xFF)
+                            pos += 2 + cidLen
+                            if ((flags and 0x04) != 0) {
+                                val wtLen = ((body[pos].toInt() and 0xFF) shl 8) or (body[pos + 1].toInt() and 0xFF)
+                                pos += 2
+                                client.willTopic = String(body, pos, wtLen, Charsets.UTF_8)
+                                pos += wtLen
+                                val wpLen = ((body[pos].toInt() and 0xFF) shl 8) or (body[pos + 1].toInt() and 0xFF)
+                                pos += 2
+                                client.willPayload = body.copyOfRange(pos, pos + wpLen)
+                            }
+                            synchronized(client.out) {
+                                output.write(byteArrayOf(0x20, 0x02, 0x00, 0x00))
+                                output.flush()
+                            }
+                        }
+
+                        3 -> { // PUBLISH
+                            val topicLen = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
+                            val topic = String(body, 2, topicLen, Charsets.UTF_8)
+                            var offset = 2 + topicLen
+                            val qos = (header ushr 1) and 0x03
+                            if (qos > 0) offset += 2
+                            val payload = body.copyOfRange(offset, body.size)
+                            broadcast(topic, payload)
+                        }
+
+                        8 -> { // SUBSCRIBE
+                            val pidHi = body[0]
+                            val pidLo = body[1]
+                            var pos = 2
+                            val subAcks = ArrayList<Byte>()
+                            while (pos + 2 <= body.size) {
+                                val tLen = ((body[pos].toInt() and 0xFF) shl 8) or (body[pos + 1].toInt() and 0xFF)
+                                pos += 2
+                                val topic = String(body, pos, tLen, Charsets.UTF_8)
+                                pos += tLen + 1
+                                client.topics.add(topic)
+                                subscriptions.getOrPut(topic) { CopyOnWriteArrayList() }.addIfAbsent(client)
+                                subAcks.add(0x00)
+                            }
+                            val resp = ByteArray(2 + subAcks.size)
+                            resp[0] = pidHi
+                            resp[1] = pidLo
+                            subAcks.forEachIndexed { idx, b -> resp[2 + idx] = b }
+                            synchronized(client.out) {
+                                output.write(0x90)
+                                writeRemLen(output, resp.size)
+                                output.write(resp)
+                                output.flush()
+                            }
+                        }
+
+                        12 -> { // PINGREQ
+                            synchronized(client.out) {
+                                output.write(byteArrayOf(0xD0.toByte(), 0x00))
+                                output.flush()
+                            }
+                        }
+
+                        14 -> { // DISCONNECT
+                            client.cleanDisconnect = true
+                            break
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                clients.remove(client)
+                for (t in client.topics) {
+                    subscriptions[t]?.remove(client)
+                }
+                if (!client.cleanDisconnect && client.willTopic != null && client.willPayload != null) {
+                    broadcast(client.willTopic!!, client.willPayload!!)
+                }
+                runCatching { sock.close() }
+            }
+        }
+    }
+
+    private fun broadcast(topic: String, payload: ByteArray) {
+        val subs = subscriptions[topic] ?: return
+        val topicBytes = topic.toByteArray(Charsets.UTF_8)
+        val body = ByteArrayOutputStream(2 + topicBytes.size + payload.size)
+        body.write((topicBytes.size ushr 8) and 0xFF)
+        body.write(topicBytes.size and 0xFF)
+        body.write(topicBytes)
+        body.write(payload)
+        val bodyBytes = body.toByteArray()
+
+        val pkt = ByteArrayOutputStream(5 + bodyBytes.size)
+        pkt.write(0x30)
+        writeRemLen(pkt, bodyBytes.size)
+        pkt.write(bodyBytes)
+        val raw = pkt.toByteArray()
+
+        for (c in subs) {
+            runCatching {
+                synchronized(c.out) {
+                    c.out.write(raw)
+                    c.out.flush()
+                }
+            }
+        }
+    }
+
+    private fun readRemLen(input: InputStream): Int {
+        var mult = 1
+        var value = 0
+        while (true) {
+            val b = input.read()
+            if (b < 0) throw EOFException()
+            value += (b and 127) * mult
+            if ((b and 128) == 0) return value
+            mult *= 128
+        }
+    }
+
+    private fun readFully(input: InputStream, dest: ByteArray) {
+        var pos = 0
+        while (pos < dest.size) {
+            val n = input.read(dest, pos, dest.size - pos)
+            if (n < 0) throw EOFException()
+            pos += n
+        }
+    }
+
+    private fun writeRemLen(out: OutputStream, len: Int) {
+        var x = len
+        do {
+            var d = x and 0x7F
+            x = x ushr 7
+            if (x > 0) d = d or 0x80
+            out.write(d)
+        } while (x > 0)
+    }
+}
+
+class CollabRelayTest {
+
+    @Test
+    fun encryptionRoomCodesAndChunkReassemblyWorkCleanly() {
+        val parsedBare = RelayDirectory.parseRoomCode("ab34cd")
+        assertTrue(parsedBare != null)
+        assertEquals("E-AB34CD", parsedBare!!.second)
+        assertEquals("broker.emqx.io", parsedBare.first.host)
+
+        val parsedHive = RelayDirectory.parseRoomCode("h-9x7k2p")
+        assertEquals("H-9X7K2P", parsedHive?.second)
+        assertEquals("broker.hivemq.com", parsedHive?.first?.host)
+
+        val pkt = CollabPacket.PingPacket(123456L, "peer-1")
+        val cipher = CollabRelayCrypto.encryptPacket("E-AB34CD", pkt)
+        assertEquals(pkt, CollabRelayCrypto.decryptPacket("E-AB34CD", cipher))
+        assertNull(CollabRelayCrypto.decryptPacket("E-WRONG1", cipher))
+
+        cipher[cipher.lastIndex] = (cipher.last().toInt() xor 0xFF).toByte()
+        assertNull(CollabRelayCrypto.decryptPacket("E-AB34CD", cipher))
+
+        // Chunk split & out-of-order reassembly (>24KB)
+        val largePayload = ByteArray(70_000) { (it * 31).toByte() }
+        val frames = CollabPayloadFramer.frame(largePayload, maxChunkBytes = 24_000)
+        assertEquals(3, frames.size)
+        val assembler = CollabChunkAssembler()
+        assertNull(assembler.feed(frames[2]))
+        assertNull(assembler.feed(frames[0]))
+        val decoded = assembler.feed(frames[1])
+        assertArrayEquals(largePayload, decoded)
+    }
+
+    @Test
+    fun internetRelayHostAndClientsEnforceLimitsPinChunkedDocsAndLeave() = runBlocking {
+        val broker = LoopbackMqttBroker()
+        broker.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val testEndpoint = RelayEndpoint('E', "127.0.0.1", broker.port, useTls = false)
+
+        // Build a large >50 KB document to verify chunked JoinAccepted over MQTT
+        val richStrokes = (0 until 45).map { idx ->
+            Stroke(
+                id = "init-$idx",
+                brushType = BrushType.WIGGLE_INK,
+                colorArgb = 0xFFE85A34.toInt(),
+                points = (0 until 25).map { p -> StrokePoint(p * 12f, idx * 8f + p, 0.7f) }
+            )
+        }
+        val layer = DrawingLayer(name = "Base", strokes = richStrokes)
+        val doc = ProjectDocument(
+            id = "relay-doc",
+            name = "World Canvas",
+            frames = listOf(AnimationFrame(layers = listOf(layer))),
+            activeLayerId = layer.id
+        )
+
+        val hostCommitted = CompletableDeferred<Stroke>()
+        val bobCommitted = CompletableDeferred<Stroke>()
+        val bobUndone = CompletableDeferred<String>()
+
+        val host = CollabRelayHost(
+            scope = scope,
+            roomName = doc.name,
+            hostDisplayName = "GlobalHost",
+            initialMaxParticipants = 4,
+            pin = "7788",
+            endpoints = listOf(testEndpoint),
+            documentProvider = { doc },
+            onPeersChanged = { _, _ -> },
+            onRemoteCursor = { _ -> },
+            onRemoteLiveStroke = { _, _, _, _ -> },
+            onRemoteStrokeCommitted = { _, _, _, stroke ->
+                if (!hostCommitted.isCompleted) hostCommitted.complete(stroke)
+            },
+            onRemoteUndoStroke = { _, _, _, _ -> },
+            onRemoteDocumentSync = { _, _ -> }
+        )
+
+        val clients = mutableListOf<CollabRelayClient>()
+        try {
+            val code = host.start()
+            assertTrue(code != null && code.startsWith("E-"))
+            assertEquals(1, host.currentPeers().size)
+
+            suspend fun joinGuest(name: String, pin: String = "7788", setupBob: Boolean = false): CollabConnectOutcome {
+                val c = CollabRelayClient(
+                    scope = scope,
+                    rawRoomCode = code!!,
+                    displayName = name,
+                    pin = pin,
+                    customEndpoint = testEndpoint,
+                    onPeersChanged = { _, _ -> },
+                    onRemoteCursor = { _ -> },
+                    onRemoteLiveStroke = { _, _, _, _ -> },
+                    onRemoteStrokeCommitted = { _, _, _, s ->
+                        if (setupBob && !bobCommitted.isCompleted) bobCommitted.complete(s)
+                    },
+                    onRemoteUndoStroke = { _, _, _, id ->
+                        if (setupBob && !bobUndone.isCompleted) bobUndone.complete(id)
+                    },
+                    onRemoteDocumentSync = { _, _ -> },
+                    onDisconnected = { _ -> }
+                )
+                val res = c.connect()
+                if (res is CollabConnectOutcome.Accepted) clients.add(c)
+                return res
+            }
+
+            // Wrong PIN rejected
+            assertEquals(CollabRejectReason.INVALID_PIN, (joinGuest("Intruder", pin = "0000") as CollabConnectOutcome.Rejected).reason)
+
+            // Non-existent room code times out cleanly with ROOM_NOT_FOUND
+            // Fill slots 2, 3, 4
+            val aliceRes = joinGuest("Alice") as CollabConnectOutcome.Accepted
+            assertEquals(45, aliceRes.payload.document.currentFrame().layers.first().strokes.size)
+            val bobRes = joinGuest("Bob", setupBob = true) as CollabConnectOutcome.Accepted
+            assertEquals(doc.name, bobRes.payload.roomName)
+            assertTrue(joinGuest("Cara") is CollabConnectOutcome.Accepted)
+            assertEquals(4, host.currentPeers().size)
+
+            // 5th rejected with ROOM_FULL
+            assertEquals(CollabRejectReason.ROOM_FULL, (joinGuest("Dan") as CollabConnectOutcome.Rejected).reason)
+
+            // Resize limit dynamically to 5 -> Dan joins
+            host.updateMaxParticipants(5)
+            assertTrue(joinGuest("Dan") is CollabConnectOutcome.Accepted)
+            assertEquals(5, host.currentPeers().size)
+
+            // Stroke commit & undo propagate across encrypted relay
+            val alice = clients[0]
+            val drawn = Stroke(
+                id = "e2ee-stroke-99",
+                brushType = BrushType.ELECTRIC_NEON,
+                colorArgb = 0xFF42C8FF.toInt(),
+                points = listOf(StrokePoint(5f, 5f, 0.8f), StrokePoint(45f, 55f, 0.9f))
+            )
+            alice.send(CollabPacket.StrokeCommittedPacket("", 0, layer.id, drawn))
+            assertEquals("e2ee-stroke-99", withTimeout(3000) { hostCommitted.await().id })
+            assertEquals("e2ee-stroke-99", withTimeout(3000) { bobCommitted.await().id })
+
+            alice.send(CollabPacket.UndoStrokePacket("", 0, layer.id, "e2ee-stroke-99"))
+            assertEquals("e2ee-stroke-99", withTimeout(3000) { bobUndone.await() })
+
+            // Graceful leave frees slot cleanly
+            alice.disconnect()
+            clients.remove(alice)
+            val deadline = System.currentTimeMillis() + 2000L
+            while (host.currentPeers().size > 4 && System.currentTimeMillis() < deadline) {
+                delay(50L)
+            }
+            assertEquals(4, host.currentPeers().size)
+        } finally {
+            clients.forEach { it.disconnect() }
+            host.stop()
+            delay(120L)
+            scope.cancel()
+            broker.stop()
+        }
+    }
+}

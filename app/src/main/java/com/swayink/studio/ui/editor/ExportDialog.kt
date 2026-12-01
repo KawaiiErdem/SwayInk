@@ -46,6 +46,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.swayink.studio.export.ExportConfig
 import com.swayink.studio.export.ExportFormat
 import com.swayink.studio.export.ExportState
+import com.swayink.studio.export.resolveExportDimensions
 import com.swayink.studio.i18n.LocalStrings
 import com.swayink.studio.ui.theme.LocalStudioLayout
 import com.swayink.studio.ui.theme.LocalStudioSemanticColors
@@ -132,7 +133,8 @@ fun ExportDialog(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable(enabled = exportState !is ExportState.Running) {
-                                    onUpdateConfig(config.copy(format = fmt))
+                                    val nextFps = if (fmt == ExportFormat.GIF && config.fps > 18) 15 else config.fps
+                                    onUpdateConfig(config.copy(format = fmt, fps = nextFps))
                                 },
                             shape = RoundedCornerShape(14.dp),
                             color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh
@@ -162,8 +164,7 @@ fun ExportDialog(
                     }
                 }
 
-                val outW = (canvasWidth * config.scalePercent / 100f).roundToInt()
-                val outH = (canvasHeight * config.scalePercent / 100f).roundToInt()
+                val (outW, outH) = resolveExportDimensions(canvasWidth, canvasHeight, config)
                 val scaleChipsRow: @Composable () -> Unit = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(50, 100, 150).forEach { pct ->
@@ -204,7 +205,7 @@ fun ExportDialog(
                 }
 
                 if (config.format.isAnimated) {
-                    val maxFps = if (config.format == ExportFormat.GIF) 30f else 60f
+                    val maxFps = if (config.format == ExportFormat.GIF) 24f else 60f
                     StudioSliderRow(
                         label = s.fpsLabel,
                         valueText = "${config.fps} FPS",

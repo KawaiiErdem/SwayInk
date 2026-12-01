@@ -1302,13 +1302,19 @@ fun EditorScreen(
             collabState = state.collabState,
             defaultDisplayName = state.spenSettings.collabDisplayName,
             defaultRoomName = state.document.name,
-            onStartHost = { name, room, maxP, port, pin ->
+            onStartInternetHost = { name, room, maxP, pin ->
+                viewModel.startInternetCollabHost(name, room, maxP, pin)
+            },
+            onJoinInternetRoom = { name, code, pin ->
+                viewModel.joinInternetCollabRoom(name, code, pin)
+            },
+            onStartLanHost = { name, room, maxP, port, pin ->
                 viewModel.startCollabHost(name, room, maxP, port, pin)
             },
-            onUpdateMaxParticipants = { viewModel.updateCollabMaxParticipants(it) },
-            onJoinRoom = { name, host, port, pin ->
+            onJoinLanRoom = { name, host, port, pin ->
                 viewModel.joinCollabRoom(name, host, port, pin)
             },
+            onUpdateMaxParticipants = { viewModel.updateCollabMaxParticipants(it) },
             onLeaveOrStop = { viewModel.leaveOrStopCollab() },
             onDismiss = { viewModel.setShowCollabDialog(false) }
         )

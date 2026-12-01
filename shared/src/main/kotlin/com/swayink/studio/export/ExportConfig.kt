@@ -1,5 +1,7 @@
 package com.swayink.studio.export
 
+import kotlin.math.roundToInt
+
 enum class ExportFormat(
     val label: String,
     val extension: String,
@@ -21,3 +23,38 @@ data class ExportConfig(
     val timelapseDurationSec: Float = 5.0f,
     val includeTransparency: Boolean = true
 )
+
+private const val MAX_GIF_EXPORT_EDGE = 1280
+private const val MAX_VIDEO_EXPORT_EDGE = 1920
+
+fun resolveExportDimensions(
+    canvasWidth: Int,
+    canvasHeight: Int,
+    config: ExportConfig
+): Pair<Int, Int> {
+    val scale = config.scalePercent.coerceIn(25, 200) / 100f
+    val scaledW = (canvasWidth.coerceAtLeast(16) * scale).roundToInt().coerceAtLeast(64)
+    val scaledH = (canvasHeight.coerceAtLeast(16) * scale).roundToInt().coerceAtLeast(64)
+
+    return when (config.format) {
+        ExportFormat.GIF -> {
+            val maxEdge = maxOf(scaledW, scaledH)
+            if (maxEdge > MAX_GIF_EXPORT_EDGE) {
+                val factor = MAX_GIF_EXPORT_EDGE.toFloat() / maxEdge.toFloat()
+                val outW = (scaledW * factor).roundToInt().coerceAtLeast(64)
+                val outH = (scaledH * factor).roundToInt().coerceAtLeast(64)
+                outW to outH
+            } else {
+                scaledW to scaledH
+            }
+        }
+
+        ExportFormat.MP4, ExportFormat.TIMELAPSE_MP4 -> {
+            val videoW = (((scaledW + 15) / 16) * 16).coerceAtMost(MAX_VIDEO_EXPORT_EDGE)
+            val videoH = (((scaledH + 15) / 16) * 16).coerceAtMost(MAX_VIDEO_EXPORT_EDGE)
+            videoW to videoH
+        }
+
+        ExportFormat.PNG, ExportFormat.JPG -> scaledW to scaledH
+    }
+}

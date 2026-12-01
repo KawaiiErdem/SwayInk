@@ -905,9 +905,11 @@ fun DesktopEditorScreen(
             defaultDisplayName = settings.collabDisplayName,
             onStartLanDiscovery = { controller.startLanDiscovery() },
             onStopLanDiscovery = { controller.stopLanDiscovery() },
-            onHostRoom = { name, maxP, pin -> controller.hostCollabRoom(name, maxP, pin) },
+            onHostInternetRoom = { name, maxP, pin -> controller.hostInternetCollabRoom(name, maxP, pin) },
+            onJoinInternetRoom = { code, name, pin -> controller.joinInternetCollabRoom(code, name, pin) },
+            onHostLanRoom = { name, maxP, pin -> controller.hostCollabRoom(name, maxP, pin) },
+            onJoinLanRoom = { host, port, name, pin -> controller.joinCollabRoom(host, port, name, pin) },
             onUpdateMaxParticipants = { controller.updateCollabMaxParticipants(it) },
-            onJoinRoom = { host, port, name, pin -> controller.joinCollabRoom(host, port, name, pin) },
             onLeaveRoom = { controller.stopCollabSession() },
             onClearError = { controller.clearCollabError() },
             onDismiss = { showCollabDialog = false }

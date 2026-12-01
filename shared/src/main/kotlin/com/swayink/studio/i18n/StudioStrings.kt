@@ -34,11 +34,15 @@ data class CollabStrings(
     val button: String,
     val title: String,
     val subtitle: String,
+    val modeInternet: String,
+    val modeLocalLan: String,
     val tabHost: String,
     val tabJoin: String,
     val displayNameLabel: String,
     val defaultGuestName: String,
     val roomNameLabel: String,
+    val roomCodeLabel: String,
+    val roomCodePlaceholder: String,
     val maxParticipantsLabel: String,
     val participantsFmt: (Int, Int) -> String,
     val portLabel: String,
@@ -50,7 +54,9 @@ data class CollabStrings(
     val joinBtn: String,
     val connecting: String,
     val roomActiveTitle: String,
+    val shareRoomCodeHint: String,
     val shareAddressHint: String,
+    val internetReadyTip: String,
     val internetTip: String,
     val nearbyRoomsTitle: String,
     val noNearbyRooms: String,
@@ -59,6 +65,7 @@ data class CollabStrings(
     val copied: String,
     val errRoomFull: String,
     val errInvalidPin: String,
+    val errRoomNotFound: String,
     val errConnectFailed: String,
     val pinRequiredTag: String
 )
@@ -368,11 +375,15 @@ data class StudioStrings(
     val collabButton: String get() = collab.button
     val collabTitle: String get() = collab.title
     val collabSubtitle: String get() = collab.subtitle
+    val collabModeInternet: String get() = collab.modeInternet
+    val collabModeLocalLan: String get() = collab.modeLocalLan
     val collabTabHost: String get() = collab.tabHost
     val collabTabJoin: String get() = collab.tabJoin
     val collabDisplayNameLabel: String get() = collab.displayNameLabel
     val collabDefaultGuestName: String get() = collab.defaultGuestName
     val collabRoomNameLabel: String get() = collab.roomNameLabel
+    val collabRoomCodeLabel: String get() = collab.roomCodeLabel
+    val collabRoomCodePlaceholder: String get() = collab.roomCodePlaceholder
     val collabMaxParticipantsLabel: String get() = collab.maxParticipantsLabel
     val collabParticipantsFmt: (Int, Int) -> String get() = collab.participantsFmt
     val collabPortLabel: String get() = collab.portLabel
@@ -384,7 +395,9 @@ data class StudioStrings(
     val collabJoinBtn: String get() = collab.joinBtn
     val collabConnecting: String get() = collab.connecting
     val collabRoomActiveTitle: String get() = collab.roomActiveTitle
+    val collabShareRoomCodeHint: String get() = collab.shareRoomCodeHint
     val collabShareAddressHint: String get() = collab.shareAddressHint
+    val collabInternetReadyTip: String get() = collab.internetReadyTip
     val collabInternetTip: String get() = collab.internetTip
     val collabNearbyRoomsTitle: String get() = collab.nearbyRoomsTitle
     val collabNoNearbyRooms: String get() = collab.noNearbyRooms
@@ -393,6 +406,7 @@ data class StudioStrings(
     val collabCopied: String get() = collab.copied
     val collabErrRoomFull: String get() = collab.errRoomFull
     val collabErrInvalidPin: String get() = collab.errInvalidPin
+    val collabErrRoomNotFound: String get() = collab.errRoomNotFound
     val collabErrConnectFailed: String get() = collab.errConnectFailed
     val collabPinRequiredTag: String get() = collab.pinRequiredTag
 }
@@ -649,11 +663,15 @@ val StringsTr = StudioStrings(
         button = "Birlikte Çiz",
         title = "Ortak Çizim Odası",
         subtitle = "Aynı tuval üzerinde Android, Linux ve Windows cihazlarla gerçek zamanlı çizin (2–8 kişi)",
+        modeInternet = "İnternet (Oda Kodu)",
+        modeLocalLan = "Yerel Wi-Fi (LAN)",
         tabHost = "Oda Kur",
         tabJoin = "Odaya Katıl",
         displayNameLabel = "Görünen Adınız",
         defaultGuestName = "Sanatçı",
         roomNameLabel = "Oda Adı",
+        roomCodeLabel = "Oda Kodu (örn. E-K7M9P2)",
+        roomCodePlaceholder = "E-XXXXXX",
         maxParticipantsLabel = "Maksimum Kişi Sayısı",
         participantsFmt = { curr, max -> "$curr/$max kişi" },
         portLabel = "TCP Port",
@@ -665,8 +683,10 @@ val StringsTr = StudioStrings(
         joinBtn = "Odaya Katıl",
         connecting = "Bağlanılıyor...",
         roomActiveTitle = "Canlı Ortak Oda",
-        shareAddressHint = "Arkadaşlarınızın bağlanması için adres(ler):",
-        internetTip = "Aynı Wi-Fi ağındaki cihazlar otomatik görünür. Farklı ağlardan bağlanmak için Tailscale / ZeroTier IP'si veya modem port yönlendirme kullanabilirsiniz.",
+        shareRoomCodeHint = "Dünyanın her yerinden katılım için Oda Kodu (Uçtan Uca Şifreli):",
+        shareAddressHint = "Aynı ağdaki arkadaşlarınızın bağlanması için adres(ler):",
+        internetReadyTip = "Port yönlendirme veya VPN gerekmez: oda kodunu paylaşın, herkes farklı ağlardan bile uçtan uca şifreli olarak katılabilsin.",
+        internetTip = "Aynı Wi-Fi ağındaki odalar otomatik görünür. Farklı ağlardan bağlanmak için İnternet (Oda Kodu) modunu seçebilirsiniz.",
         nearbyRoomsTitle = "Aynı Ağdaki Açık Odalar",
         noNearbyRooms = "Yakında açık oda bulunamadı. Aşağıya IP:Port yazarak bağlanabilirsiniz.",
         hostBadge = "KURUCU",
@@ -674,7 +694,8 @@ val StringsTr = StudioStrings(
         copied = "Kopyalandı",
         errRoomFull = "Oda dolu: maksimum katılımcı sayısına ulaşıldı.",
         errInvalidPin = "Oda şifresi (PIN) hatalı.",
-        errConnectFailed = "Odaya bağlanılamadı. IP, port ve güvenlik duvarını kontrol edin.",
+        errRoomNotFound = "Oda bulunamadı veya kurucu bağlantıyı kapattı.",
+        errConnectFailed = "Odaya bağlanılamadı. İnternet bağlantınızı veya adresi kontrol edin.",
         pinRequiredTag = "PIN"
     ),
     desktopShortcutsHint = "Ctrl+Z / Ctrl+Y • Boşluk: Kaydır • Tekerlek: Yakınlaştır • B / E / I",
@@ -1016,11 +1037,15 @@ val StringsEn = StudioStrings(
         button = "Co-Draw",
         title = "Collaborative Drawing",
         subtitle = "Draw together in real time across Android, Linux, and Windows (2–8 users)",
+        modeInternet = "Internet (Room Code)",
+        modeLocalLan = "Local Wi-Fi (LAN)",
         tabHost = "Host Room",
         tabJoin = "Join Room",
         displayNameLabel = "Your Name",
         defaultGuestName = "Artist",
         roomNameLabel = "Room Name",
+        roomCodeLabel = "Room Code (e.g. E-K7M9P2)",
+        roomCodePlaceholder = "E-XXXXXX",
         maxParticipantsLabel = "Max Participants",
         participantsFmt = { curr, max -> "$curr/$max users" },
         portLabel = "TCP Port",
@@ -1032,8 +1057,10 @@ val StringsEn = StudioStrings(
         joinBtn = "Join Room",
         connecting = "Connecting...",
         roomActiveTitle = "Live Session",
-        shareAddressHint = "Share address(es) with friends:",
-        internetTip = "Same-Wi-Fi rooms appear automatically. Over the internet, connect via Tailscale / ZeroTier IP or router port forwarding.",
+        shareRoomCodeHint = "Share this Room Code anywhere (End-to-End Encrypted):",
+        shareAddressHint = "Share LAN address(es) with friends:",
+        internetReadyTip = "No port forwarding or VPN needed: share the room code and friends can join from anywhere with end-to-end encryption.",
+        internetTip = "Same-Wi-Fi rooms appear automatically. To connect from anywhere over the internet, switch to Internet (Room Code) mode.",
         nearbyRoomsTitle = "Nearby Rooms (LAN)",
         noNearbyRooms = "No LAN rooms found yet. Enter IP:Port below to connect.",
         hostBadge = "HOST",
@@ -1041,7 +1068,8 @@ val StringsEn = StudioStrings(
         copied = "Copied",
         errRoomFull = "Room is full: maximum participant limit reached.",
         errInvalidPin = "Incorrect room PIN.",
-        errConnectFailed = "Connection failed. Check IP address, port, and firewall.",
+        errRoomNotFound = "Room not found or host went offline.",
+        errConnectFailed = "Connection failed. Check internet connection or address.",
         pinRequiredTag = "PIN"
     ),
     desktopShortcutsHint = "Ctrl+Z / Ctrl+Y • Space: Pan • Wheel: Zoom • B / E / I",

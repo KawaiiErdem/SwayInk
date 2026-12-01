@@ -1,45 +1,60 @@
 package com.swayink.studio.export
 
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import kotlin.math.roundToInt
 
 /**
  * Pure Kotlin GIF89a animated encoder with per-frame adaptive 256-color palette quantization,
- * transparency support, and full LZW compression.
+ * transparency support, primitive buffered streaming, and compliant LZW compression.
  */
 class GifEncoder(
     private val width: Int,
     private val height: Int,
     private val transparentEnabled: Boolean,
-    private val loopForever: Boolean = true
+    private val loopForever: Boolean = true,
+    private val streamTarget: OutputStream? = null
 ) {
-    private val outBytes = ArrayList<Byte>(65536)
+    private val internalStream: ByteArrayOutputStream? = if (streamTarget == null) ByteArrayOutputStream(65536) else null
+    private val sink: OutputStream = streamTarget ?: internalStream!!
+    private val writeBuf = ByteArray(16384)
+    private var writePos = 0
+
     private var headerWritten = false
     private var finished = false
+
+    private val counts = IntArray(32768)
+    private val sumR = LongArray(32768)
+    private val sumG = LongArray(32768)
+    private val sumB = LongArray(32768)
+    private val lut = IntArray(32768)
+    private val indexed = ByteArray(width * height)
+    private val palette = IntArray(256)
+    private val palR = IntArray(256)
+    private val palG = IntArray(256)
+    private val palB = IntArray(256)
+    private val hTab = IntArray(5003)
+    private val codeTab = IntArray(5003)
 
     fun writeHeader() {
         if (headerWritten) return
         headerWritten = true
 
-        // Signature + Version: GIF89a
         writeAscii("GIF89a")
-
-        // Logical Screen Descriptor (no global color table; each frame brings an optimal local table)
         writeShortLE(width)
         writeShortLE(height)
-        writeByte(0x70) // 8-bit color resolution, no global color table
-        writeByte(0)    // background color index
-        writeByte(0)    // pixel aspect ratio
+        writeByte(0x70)
+        writeByte(0)
+        writeByte(0)
 
         if (loopForever) {
-            // Netscape 2.0 Application Extension for infinite looping
             writeByte(0x21)
             writeByte(0xFF)
             writeByte(11)
             writeAscii("NETSCAPE2.0")
             writeByte(3)
             writeByte(1)
-            writeShortLE(0) // 0 = loop indefinitely
+            writeShortLE(0)
             writeByte(0)
         }
     }
@@ -50,9 +65,8 @@ class GifEncoder(
             "Expected ${width * height} pixels, got ${argbPixels.size}"
         }
 
-        val palette = buildLocalPalette(argbPixels)
-        val lut = buildRgb555Lut(palette)
-        val indexed = ByteArray(argbPixels.size)
+        val activeKeys = buildLocalPaletteAndKeys(argbPixels)
+        buildOccupiedKeysLut(activeKeys)
         val transparentIdx = 255
 
         for (i in argbPixels.indices) {
@@ -69,9 +83,9 @@ class GifEncoder(
             }
         }
 
-        // Graphic Control Extension
         val delayCs = (delayMs / 10f).roundToInt().coerceIn(2, 65535)
-        val gcePacked = (2 shl 2) or (if (transparentEnabled) 1 else 0) // disposal = 2 (restore bg)
+        val disposal = if (transparentEnabled) 2 else 1
+        val gcePacked = (disposal shl 2) or (if (transparentEnabled) 1 else 0)
         writeByte(0x21)
         writeByte(0xF9)
         writeByte(4)
@@ -80,13 +94,12 @@ class GifEncoder(
         writeByte(if (transparentEnabled) transparentIdx else 0)
         writeByte(0)
 
-        // Image Descriptor with 256-color Local Color Table
         writeByte(0x2C)
         writeShortLE(0)
         writeShortLE(0)
         writeShortLE(width)
         writeShortLE(height)
-        writeByte(0x87) // Local Color Table flag = 1, size = 2^(7+1) = 256
+        writeByte(0x87)
 
         for (i in 0 until 256) {
             val c = palette[i]
@@ -95,44 +108,43 @@ class GifEncoder(
             writeByte(c and 0xFF)
         }
 
-        // LZW Image Data
         encodeLzw(indexed)
     }
 
-    fun finish(target: OutputStream) {
-        if (!headerWritten) writeHeader()
-        if (!finished) {
-            finished = true
-            writeByte(0x3B) // GIF Trailer
-        }
-        val array = ByteArray(outBytes.size)
-        for (i in outBytes.indices) {
-            array[i] = outBytes[i]
-        }
-        target.write(array)
-        target.flush()
-    }
-
-    fun toByteArray(): ByteArray {
+    fun finish() {
         if (!headerWritten) writeHeader()
         if (!finished) {
             finished = true
             writeByte(0x3B)
         }
-        return ByteArray(outBytes.size) { outBytes[it] }
+        flushWriteBuffer()
+        sink.flush()
     }
 
-    private fun buildLocalPalette(pixels: IntArray): IntArray {
-        val maxColors = if (transparentEnabled) 255 else 256
-        val counts = IntArray(32768)
-        val sumR = LongArray(32768)
-        val sumG = LongArray(32768)
-        val sumB = LongArray(32768)
+    fun finish(target: OutputStream) {
+        finish()
+        val mem = internalStream
+        if (mem != null && target !== mem) {
+            mem.writeTo(target)
+            target.flush()
+        }
+    }
 
-        val step = if (pixels.size > 300_000) 2 else 1
-        var i = 0
-        while (i < pixels.size) {
-            val px = pixels[i]
+    fun toByteArray(): ByteArray {
+        finish()
+        val mem = internalStream
+            ?: throw IllegalStateException("toByteArray() is unavailable when streaming directly to an OutputStream")
+        return mem.toByteArray()
+    }
+
+    private fun buildLocalPaletteAndKeys(pixels: IntArray): List<Int> {
+        val maxColors = if (transparentEnabled) 255 else 256
+        counts.fill(0)
+        sumR.fill(0L)
+        sumG.fill(0L)
+        sumB.fill(0L)
+
+        for (px in pixels) {
             val a = (px ushr 24) and 0xFF
             if (!transparentEnabled || a >= 128) {
                 val r = (px ushr 16) and 0xFF
@@ -144,17 +156,15 @@ class GifEncoder(
                 sumG[key] += g.toLong()
                 sumB[key] += b.toLong()
             }
-            i += step
         }
 
-        // Collect occupied bins sorted by frequency descending
         val activeKeys = ArrayList<Int>(512)
         for (k in 0 until 32768) {
             if (counts[k] > 0) activeKeys.add(k)
         }
         activeKeys.sortByDescending { counts[it] }
 
-        val palette = IntArray(256)
+        palette.fill(0)
         val fillCount = minOf(activeKeys.size, maxColors)
         for (idx in 0 until fillCount) {
             val k = activeKeys[idx]
@@ -165,7 +175,6 @@ class GifEncoder(
             palette[idx] = (r shl 16) or (g shl 8) or b
         }
 
-        // Pad remaining entries with a uniform 6x6x6 web/studio ramp if needed
         var padIdx = fillCount
         if (padIdx < maxColors) {
             outer@ for (ri in 0..5) {
@@ -180,46 +189,45 @@ class GifEncoder(
                 palette[padIdx++] = 0
             }
         }
-        return palette
+        return activeKeys
     }
 
-    private fun buildRgb555Lut(palette: IntArray): IntArray {
+    private fun buildOccupiedKeysLut(activeKeys: List<Int>) {
         val searchLimit = if (transparentEnabled) 255 else 256
-        val pr = IntArray(searchLimit)
-        val pg = IntArray(searchLimit)
-        val pb = IntArray(searchLimit)
+        val directCount = minOf(activeKeys.size, searchLimit)
+        for (idx in 0 until directCount) {
+            lut[activeKeys[idx]] = idx
+        }
+        if (activeKeys.size <= searchLimit) return
+
         for (i in 0 until searchLimit) {
             val c = palette[i]
-            pr[i] = (c ushr 16) and 0xFF
-            pg[i] = (c ushr 8) and 0xFF
-            pb[i] = c and 0xFF
+            palR[i] = (c ushr 16) and 0xFF
+            palG[i] = (c ushr 8) and 0xFF
+            palB[i] = c and 0xFF
         }
 
-        val lut = IntArray(32768)
-        for (r5 in 0 until 32) {
-            val r = (r5 shl 3) or (r5 ushr 2)
-            for (g5 in 0 until 32) {
-                val g = (g5 shl 3) or (g5 ushr 2)
-                for (b5 in 0 until 32) {
-                    val b = (b5 shl 3) or (b5 ushr 2)
-                    var bestIdx = 0
-                    var bestDist = Int.MAX_VALUE
-                    for (i in 0 until searchLimit) {
-                        val dr = r - pr[i]
-                        val dg = g - pg[i]
-                        val db = b - pb[i]
-                        val dist = dr * dr + dg * dg + db * db
-                        if (dist < bestDist) {
-                            bestDist = dist
-                            bestIdx = i
-                            if (dist == 0) break
-                        }
-                    }
-                    lut[(r5 shl 10) or (g5 shl 5) or b5] = bestIdx
+        for (kIdx in searchLimit until activeKeys.size) {
+            val key = activeKeys[kIdx]
+            val c = counts[key]
+            val r = (sumR[key] / c).toInt().coerceIn(0, 255)
+            val g = (sumG[key] / c).toInt().coerceIn(0, 255)
+            val b = (sumB[key] / c).toInt().coerceIn(0, 255)
+            var bestIdx = 0
+            var bestDist = Int.MAX_VALUE
+            for (i in 0 until searchLimit) {
+                val dr = r - palR[i]
+                val dg = g - palG[i]
+                val db = b - palB[i]
+                val dist = dr * dr + dg * dg + db * db
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestIdx = i
+                    if (dist == 0) break
                 }
             }
+            lut[key] = bestIdx
         }
-        return lut
     }
 
     private fun encodeLzw(indexed: ByteArray) {
@@ -228,9 +236,8 @@ class GifEncoder(
         val eoiCode = 257
         writeByte(minCodeSize)
 
-        val hashSize = 5003
-        val hTab = IntArray(hashSize) { -1 }
-        val codeTab = IntArray(hashSize)
+        val hashSize = hTab.size
+        hTab.fill(-1)
 
         var nextCode = 258
         var codeBits = 9
@@ -243,7 +250,7 @@ class GifEncoder(
         fun flushSubBlock() {
             if (subLen > 0) {
                 writeByte(subLen)
-                for (k in 0 until subLen) writeByte(subBlock[k].toInt() and 0xFF)
+                writeBytes(subBlock, subLen)
                 subLen = 0
             }
         }
@@ -268,10 +275,15 @@ class GifEncoder(
         emitCode(clearCode)
         if (indexed.isEmpty()) {
             emitCode(eoiCode)
+            if (bitCount > 0) {
+                subBlock[subLen++] = (bitBuf and 0xFF).toByte()
+                if (subLen == 255) flushSubBlock()
+            }
             flushSubBlock()
             writeByte(0)
             return
         }
+
         var ent = indexed[0].toInt() and 0xFF
 
         for (i in 1 until indexed.size) {
@@ -296,11 +308,11 @@ class GifEncoder(
                 emitCode(ent)
                 ent = c
                 if (nextCode < 4096) {
-                    hTab[slot] = key
-                    codeTab[slot] = nextCode++
                     if (nextCode >= (1 shl codeBits) && codeBits < 12) {
                         codeBits++
                     }
+                    hTab[slot] = key
+                    codeTab[slot] = nextCode++
                 } else {
                     emitCode(clearCode)
                     resetTable()
@@ -309,6 +321,9 @@ class GifEncoder(
         }
 
         emitCode(ent)
+        if (nextCode >= (1 shl codeBits) && codeBits < 12) {
+            codeBits++
+        }
         emitCode(eoiCode)
 
         if (bitCount > 0) {
@@ -316,11 +331,35 @@ class GifEncoder(
             if (subLen == 255) flushSubBlock()
         }
         flushSubBlock()
-        writeByte(0) // Block Terminator
+        writeByte(0)
     }
 
     private fun writeByte(value: Int) {
-        outBytes.add((value and 0xFF).toByte())
+        if (writePos >= writeBuf.size) {
+            flushWriteBuffer()
+        }
+        writeBuf[writePos++] = (value and 0xFF).toByte()
+    }
+
+    private fun writeBytes(src: ByteArray, length: Int) {
+        var offset = 0
+        while (offset < length) {
+            if (writePos >= writeBuf.size) {
+                flushWriteBuffer()
+            }
+            val space = writeBuf.size - writePos
+            val copy = minOf(space, length - offset)
+            System.arraycopy(src, offset, writeBuf, writePos, copy)
+            writePos += copy
+            offset += copy
+        }
+    }
+
+    private fun flushWriteBuffer() {
+        if (writePos > 0) {
+            sink.write(writeBuf, 0, writePos)
+            writePos = 0
+        }
     }
 
     private fun writeShortLE(value: Int) {

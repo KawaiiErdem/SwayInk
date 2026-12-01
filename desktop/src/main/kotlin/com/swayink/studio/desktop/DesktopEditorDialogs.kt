@@ -28,6 +28,8 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.swayink.studio.core.collab.CollabConnectionMode
 import com.swayink.studio.core.collab.CollabRejectReason
 import com.swayink.studio.core.collab.CollabRole
 import com.swayink.studio.core.collab.CollabSessionSnapshot
@@ -66,6 +69,7 @@ import com.swayink.studio.core.collab.MIN_COLLAB_PARTICIPANTS
 import com.swayink.studio.core.engine.ProjectDocument
 import com.swayink.studio.export.ExportConfig
 import com.swayink.studio.export.ExportFormat
+import com.swayink.studio.export.resolveExportDimensions
 import com.swayink.studio.i18n.LocalStrings
 import kotlin.math.roundToInt
 
@@ -75,9 +79,11 @@ fun DesktopCollabDialog(
     defaultDisplayName: String,
     onStartLanDiscovery: () -> Unit,
     onStopLanDiscovery: () -> Unit,
-    onHostRoom: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
+    onHostInternetRoom: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
+    onJoinInternetRoom: (roomCode: String, displayName: String, pin: String) -> Unit,
+    onHostLanRoom: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
+    onJoinLanRoom: (hostAddress: String, port: Int, displayName: String, pin: String) -> Unit,
     onUpdateMaxParticipants: (Int) -> Unit,
-    onJoinRoom: (hostAddress: String, port: Int, displayName: String, pin: String) -> Unit,
     onLeaveRoom: () -> Unit,
     onClearError: () -> Unit,
     onDismiss: () -> Unit
@@ -92,6 +98,7 @@ fun DesktopCollabDialog(
         onDispose { onStopLanDiscovery() }
     }
 
+    var connectionMode by remember { mutableStateOf(CollabConnectionMode.INTERNET_RELAY) }
     var selectedTab by remember { mutableStateOf(0) }
     var displayName by remember {
         mutableStateOf(defaultDisplayName.ifBlank { csCollab.defaultGuestName })
@@ -102,6 +109,7 @@ fun DesktopCollabDialog(
         )
     }
     var hostPin by remember { mutableStateOf("") }
+    var joinRoomCode by remember { mutableStateOf("") }
     var joinAddress by remember { mutableStateOf("192.168.1.") }
     var joinPin by remember { mutableStateOf("") }
     var copiedFeedback by remember { mutableStateOf(false) }
@@ -114,7 +122,7 @@ fun DesktopCollabDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 540.dp)
-                .heightIn(max = 720.dp)
+                .heightIn(max = 760.dp)
                 .padding(20.dp),
             shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerLow
@@ -143,7 +151,11 @@ fun DesktopCollabDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Outlined.Groups,
+                                if (collabState.isActive && collabState.connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                                    Icons.Outlined.Public
+                                } else {
+                                    Icons.Outlined.Groups
+                                },
                                 contentDescription = null,
                                 tint = cs.onPrimaryContainer,
                                 modifier = Modifier.size(20.dp)
@@ -196,7 +208,42 @@ fun DesktopCollabDialog(
                                 )
                             }
 
-                            if (collabState.role == CollabRole.HOST) {
+                            if (collabState.connectionMode == CollabConnectionMode.INTERNET_RELAY && collabState.roomCode.isNotBlank()) {
+                                Text(
+                                    text = csCollab.shareRoomCodeHint,
+                                    color = cs.onSurfaceVariant,
+                                    fontSize = 11.sp
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = cs.surfaceContainerHigh
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = collabState.roomCode,
+                                            color = cs.primary,
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.4.sp
+                                        )
+                                        StudioSurfaceButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(collabState.roomCode))
+                                                copiedFeedback = true
+                                            },
+                                            icon = Icons.Outlined.ContentCopy,
+                                            label = if (copiedFeedback) csCollab.copied else csCollab.copyBtn,
+                                            height = 34.dp
+                                        )
+                                    }
+                                }
+                            } else if (collabState.role == CollabRole.HOST) {
                                 val primaryIp = collabState.hostAddresses.firstOrNull() ?: "127.0.0.1"
                                 val shareAddr = "$primaryIp:${collabState.tcpPort}"
                                 Text(
@@ -232,7 +279,9 @@ fun DesktopCollabDialog(
                                         )
                                     }
                                 }
+                            }
 
+                            if (collabState.role == CollabRole.HOST) {
                                 Text(
                                     text = csCollab.maxParticipantsLabel,
                                     color = cs.onSurfaceVariant,
@@ -313,6 +362,32 @@ fun DesktopCollabDialog(
                     ) {
                         StudioSurfaceButton(
                             onClick = {
+                                connectionMode = CollabConnectionMode.INTERNET_RELAY
+                                onClearError()
+                            },
+                            selected = connectionMode == CollabConnectionMode.INTERNET_RELAY,
+                            icon = Icons.Outlined.Public,
+                            label = csCollab.modeInternet,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioSurfaceButton(
+                            onClick = {
+                                connectionMode = CollabConnectionMode.LOCAL_LAN
+                                onClearError()
+                            },
+                            selected = connectionMode == CollabConnectionMode.LOCAL_LAN,
+                            icon = Icons.Outlined.Wifi,
+                            label = csCollab.modeLocalLan,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StudioSurfaceButton(
+                            onClick = {
                                 selectedTab = 0
                                 onClearError()
                             },
@@ -372,126 +447,181 @@ fun DesktopCollabDialog(
                         )
 
                         Text(
-                            text = csCollab.internetTip,
+                            text = if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                                csCollab.internetReadyTip
+                            } else {
+                                csCollab.internetTip
+                            },
                             color = cs.onSurfaceVariant,
                             fontSize = 11.sp,
                             lineHeight = 15.sp
                         )
 
+                        if (collabState.connectionFailed) {
+                            Text(
+                                text = csCollab.errConnectFailed,
+                                color = cs.error,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
                         Button(
                             onClick = {
-                                onHostRoom(displayName, hostMaxParticipants, hostPin)
+                                if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                                    onHostInternetRoom(displayName, hostMaxParticipants, hostPin)
+                                } else {
+                                    onHostLanRoom(displayName, hostMaxParticipants, hostPin)
+                                }
                             },
+                            enabled = !collabState.isConnecting,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(csCollab.hostStartBtn)
+                            if (collabState.isConnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = cs.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(csCollab.connecting)
+                            } else {
+                                Text(csCollab.hostStartBtn)
+                            }
                         }
                     } else {
-                        StudioSectionHeader(title = csCollab.nearbyRoomsTitle)
-                        if (collabState.discoveredRooms.isEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = cs.surfaceContainerHigh,
+                        if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                            OutlinedTextField(
+                                value = joinRoomCode,
+                                onValueChange = { raw ->
+                                    joinRoomCode = raw.uppercase().take(10)
+                                    onClearError()
+                                },
+                                label = { Text(csCollab.roomCodeLabel) },
+                                placeholder = { Text(csCollab.roomCodePlaceholder) },
+                                leadingIcon = { Icon(Icons.Outlined.Public, contentDescription = null) },
+                                singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Lan,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = csCollab.noNearbyRooms,
-                                        color = cs.onSurfaceVariant,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
+                            )
+
+                            OutlinedTextField(
+                                value = joinPin,
+                                onValueChange = {
+                                    joinPin = it.take(12)
+                                    onClearError()
+                                },
+                                label = { Text(csCollab.pinOptionalLabel) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (room in collabState.discoveredRooms) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                onJoinRoom(room.hostAddress, room.tcpPort, displayName, joinPin)
-                                            },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = cs.surfaceContainerHigh
+                            StudioSectionHeader(title = csCollab.nearbyRoomsTitle)
+                            if (collabState.discoveredRooms.isEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Icon(
+                                            Icons.Outlined.Lan,
+                                            contentDescription = null,
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = csCollab.noNearbyRooms,
+                                            color = cs.onSurfaceVariant,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for (room in collabState.discoveredRooms) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    onJoinLanRoom(room.hostAddress, room.tcpPort, displayName, joinPin)
+                                                },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = cs.surfaceContainerHigh
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = room.roomName,
-                                                    color = cs.onSurface,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                                Text(
-                                                    text = "${room.hostName} • ${room.hostAddress}:${room.tcpPort}",
-                                                    color = cs.onSurfaceVariant,
-                                                    fontSize = 11.sp
-                                                )
-                                            }
                                             Row(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                if (room.hasPin) {
-                                                    Icon(
-                                                        Icons.Outlined.Lock,
-                                                        contentDescription = csCollab.pinRequiredTag,
-                                                        tint = cs.tertiary,
-                                                        modifier = Modifier.size(15.dp)
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = room.roomName,
+                                                        color = cs.onSurface,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Text(
+                                                        text = "${room.hostName} • ${room.hostAddress}:${room.tcpPort}",
+                                                        color = cs.onSurfaceVariant,
+                                                        fontSize = 11.sp
                                                     )
                                                 }
-                                                StudioBadge(
-                                                    text = csCollab.participantsFmt(room.currentCount, room.maxParticipants),
-                                                    color = cs.primary
-                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (room.hasPin) {
+                                                        Icon(
+                                                            Icons.Outlined.Lock,
+                                                            contentDescription = csCollab.pinRequiredTag,
+                                                            tint = cs.tertiary,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                    StudioBadge(
+                                                        text = csCollab.participantsFmt(room.currentCount, room.maxParticipants),
+                                                        color = cs.primary
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
+
+                            OutlinedTextField(
+                                value = joinAddress,
+                                onValueChange = {
+                                    joinAddress = it
+                                    onClearError()
+                                },
+                                label = { Text(csCollab.joinAddressLabel) },
+                                leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            OutlinedTextField(
+                                value = joinPin,
+                                onValueChange = {
+                                    joinPin = it.take(12)
+                                    onClearError()
+                                },
+                                label = { Text(csCollab.pinOptionalLabel) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
-
-                        OutlinedTextField(
-                            value = joinAddress,
-                            onValueChange = {
-                                joinAddress = it
-                                onClearError()
-                            },
-                            label = { Text(csCollab.joinAddressLabel) },
-                            leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        OutlinedTextField(
-                            value = joinPin,
-                            onValueChange = {
-                                joinPin = it.take(12)
-                                onClearError()
-                            },
-                            label = { Text(csCollab.pinOptionalLabel) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
 
                         val errorText = when {
                             collabState.rejectReason == CollabRejectReason.ROOM_FULL -> csCollab.errRoomFull
                             collabState.rejectReason == CollabRejectReason.INVALID_PIN -> csCollab.errInvalidPin
+                            collabState.rejectReason == CollabRejectReason.ROOM_NOT_FOUND -> csCollab.errRoomNotFound
                             collabState.connectionFailed -> csCollab.errConnectFailed
                             else -> null
                         }
@@ -504,17 +634,27 @@ fun DesktopCollabDialog(
                             )
                         }
 
+                        val canJoin = if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                            joinRoomCode.isNotBlank()
+                        } else {
+                            joinAddress.isNotBlank()
+                        }
+
                         Button(
                             onClick = {
-                                val raw = joinAddress.trim()
-                                val parts = raw.split(":")
-                                val host = parts.getOrNull(0)?.trim().orEmpty()
-                                val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: DEFAULT_COLLAB_PORT
-                                if (host.isNotBlank()) {
-                                    onJoinRoom(host, port, displayName, joinPin)
+                                if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                                    onJoinInternetRoom(joinRoomCode.trim(), displayName, joinPin)
+                                } else {
+                                    val raw = joinAddress.trim()
+                                    val parts = raw.split(":")
+                                    val host = parts.getOrNull(0)?.trim().orEmpty()
+                                    val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: DEFAULT_COLLAB_PORT
+                                    if (host.isNotBlank()) {
+                                        onJoinLanRoom(host, port, displayName, joinPin)
+                                    }
                                 }
                             },
-                            enabled = !collabState.isConnecting && joinAddress.isNotBlank(),
+                            enabled = !collabState.isConnecting && canJoin,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             if (collabState.isConnecting) {
@@ -553,8 +693,13 @@ fun DesktopExportDialog(
     var includeTransparency by remember { mutableStateOf(document.transparentBackground) }
 
     val scaleOptions = listOf(50, 75, 100, 150)
-    val outW = (document.canvasWidth * scalePercent / 100f).roundToInt()
-    val outH = (document.canvasHeight * scalePercent / 100f).roundToInt()
+    val previewConfig = ExportConfig(
+        format = format,
+        scalePercent = scalePercent,
+        fps = fps,
+        includeTransparency = includeTransparency
+    )
+    val (outW, outH) = resolveExportDimensions(document.canvasWidth, document.canvasHeight, previewConfig)
 
     Dialog(
         onDismissRequest = {
@@ -716,16 +861,7 @@ fun DesktopExportDialog(
                 }
 
                 Button(
-                    onClick = {
-                        onRequestExport(
-                            ExportConfig(
-                                format = format,
-                                scalePercent = scalePercent,
-                                fps = fps,
-                                includeTransparency = includeTransparency
-                            )
-                        )
-                    },
+                    onClick = { onRequestExport(previewConfig) },
                     enabled = exportState !is DesktopExportState.Running,
                     modifier = Modifier.fillMaxWidth()
                 ) {

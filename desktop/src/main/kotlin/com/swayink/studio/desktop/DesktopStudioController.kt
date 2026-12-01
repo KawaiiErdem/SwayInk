@@ -1,8 +1,11 @@
 package com.swayink.studio.desktop
 
 import com.swayink.studio.core.collab.CollabConnectOutcome
+import com.swayink.studio.core.collab.CollabConnectionMode
 import com.swayink.studio.core.collab.CollabPacket
 import com.swayink.studio.core.collab.CollabRejectReason
+import com.swayink.studio.core.collab.CollabRelayClient
+import com.swayink.studio.core.collab.CollabRelayHost
 import com.swayink.studio.core.collab.CollabRole
 import com.swayink.studio.core.collab.CollabRoomClient
 import com.swayink.studio.core.collab.CollabRoomHost
@@ -13,6 +16,7 @@ import com.swayink.studio.core.collab.LanRoomDiscovery
 import com.swayink.studio.core.collab.MAX_COLLAB_PARTICIPANTS
 import com.swayink.studio.core.collab.MIN_COLLAB_PARTICIPANTS
 import com.swayink.studio.core.collab.NetworkAddressHelper
+import com.swayink.studio.core.collab.RelayDirectory
 import com.swayink.studio.core.collab.RemoteCursorState
 import com.swayink.studio.core.engine.AnimationFrame
 import com.swayink.studio.core.engine.AppLanguage
@@ -157,6 +161,9 @@ class DesktopStudioController {
     private var settingsSaveJob: Job? = null
     private var collabHost: CollabRoomHost? = null
     private var collabClient: CollabRoomClient? = null
+    private var collabRelayHost: CollabRelayHost? = null
+    private var collabRelayClient: CollabRelayClient? = null
+    private var collabJoinJob: Job? = null
     private var lanDiscovery: LanRoomDiscovery? = null
     private var discoveryObserverJob: Job? = null
 
@@ -961,6 +968,8 @@ class DesktopStudioController {
         _collabState.update {
             it.copy(
                 role = CollabRole.HOST,
+                connectionMode = CollabConnectionMode.LOCAL_LAN,
+                roomCode = "",
                 roomName = doc.name,
                 localPeerId = host.hostPeerId,
                 hostAddresses = hostIps,
@@ -975,10 +984,188 @@ class DesktopStudioController {
         }
     }
 
+    fun hostInternetCollabRoom(
+        displayName: String,
+        maxParticipants: Int = DEFAULT_COLLAB_PARTICIPANTS,
+        pin: String = ""
+    ) {
+        val doc = _editorState.value.document ?: return
+        stopCollabSession()
+        val cleanName = displayName.trim().ifBlank { "Host" }.take(24)
+        setCollabDisplayName(cleanName)
+        val clampedMax = maxParticipants.coerceIn(MIN_COLLAB_PARTICIPANTS, MAX_COLLAB_PARTICIPANTS)
+        _collabState.update {
+            it.copy(
+                connectionMode = CollabConnectionMode.INTERNET_RELAY,
+                isConnecting = true,
+                rejectReason = null,
+                connectionFailed = false
+            )
+        }
+
+        val relayHost = CollabRelayHost(
+            scope = scope,
+            roomName = doc.name,
+            hostDisplayName = cleanName,
+            initialMaxParticipants = clampedMax,
+            pin = pin.trim(),
+            documentProvider = { _editorState.value.document ?: doc },
+            onPeersChanged = { peers, cap ->
+                _collabState.update { it.copy(peers = peers, maxParticipants = cap) }
+                pruneDisconnectedPeers(peers.map { p -> p.peerId }.toSet())
+            },
+            onRemoteCursor = { handleRemoteCursor(it) },
+            onRemoteLiveStroke = { peerId, layerId, stroke, finished ->
+                handleRemoteLiveStroke(peerId, layerId, stroke, finished)
+            },
+            onRemoteStrokeCommitted = { _, frameIdx, layerId, stroke ->
+                applyRemoteStrokeCommitted(frameIdx, layerId, stroke)
+            },
+            onRemoteUndoStroke = { _, frameIdx, layerId, strokeId ->
+                applyRemoteUndoStroke(frameIdx, layerId, strokeId)
+            },
+            onRemoteDocumentSync = { _, syncedDoc ->
+                applyRemoteDocumentSync(syncedDoc)
+            },
+            onDisconnected = {
+                collabRelayHost = null
+                remoteLiveStrokeMap.clear()
+                remoteCursorMap.clear()
+                _collabState.update { cur ->
+                    CollabSessionSnapshot(discoveredRooms = cur.discoveredRooms)
+                }
+            }
+        )
+        collabRelayHost = relayHost
+        collabJoinJob = scope.launch {
+            val code = relayHost.start()
+            if (code != null) {
+                _collabState.update {
+                    it.copy(
+                        role = CollabRole.HOST,
+                        connectionMode = CollabConnectionMode.INTERNET_RELAY,
+                        roomCode = code,
+                        roomName = doc.name,
+                        localPeerId = relayHost.hostPeerId,
+                        hostAddresses = emptyList(),
+                        pin = pin.trim(),
+                        maxParticipants = relayHost.maxParticipants,
+                        peers = relayHost.currentPeers(),
+                        rejectReason = null,
+                        connectionFailed = false,
+                        isConnecting = false
+                    )
+                }
+            } else {
+                relayHost.stop()
+                collabRelayHost = null
+                _collabState.update { it.copy(isConnecting = false, connectionFailed = true) }
+            }
+        }
+    }
+
     fun updateCollabMaxParticipants(newMax: Int) {
         val clamped = newMax.coerceIn(MIN_COLLAB_PARTICIPANTS, MAX_COLLAB_PARTICIPANTS)
         collabHost?.updateMaxParticipants(clamped)
+        collabRelayHost?.updateMaxParticipants(clamped)
         _collabState.update { it.copy(maxParticipants = clamped) }
+    }
+
+    fun joinInternetCollabRoom(
+        roomCode: String,
+        displayName: String,
+        pin: String = ""
+    ) {
+        stopCollabSession()
+        val cleanName = displayName.trim().ifBlank { "Artist" }.take(24)
+        setCollabDisplayName(cleanName)
+        _collabState.update {
+            it.copy(
+                connectionMode = CollabConnectionMode.INTERNET_RELAY,
+                isConnecting = true,
+                rejectReason = null,
+                connectionFailed = false
+            )
+        }
+
+        val relayClient = CollabRelayClient(
+            scope = scope,
+            rawRoomCode = roomCode,
+            displayName = cleanName,
+            pin = pin.trim(),
+            onPeersChanged = { peers, cap ->
+                _collabState.update { it.copy(peers = peers, maxParticipants = cap) }
+                pruneDisconnectedPeers(peers.map { p -> p.peerId }.toSet())
+            },
+            onRemoteCursor = { handleRemoteCursor(it) },
+            onRemoteLiveStroke = { peerId, layerId, stroke, finished ->
+                handleRemoteLiveStroke(peerId, layerId, stroke, finished)
+            },
+            onRemoteStrokeCommitted = { _, frameIdx, layerId, stroke ->
+                applyRemoteStrokeCommitted(frameIdx, layerId, stroke)
+            },
+            onRemoteUndoStroke = { _, frameIdx, layerId, strokeId ->
+                applyRemoteUndoStroke(frameIdx, layerId, strokeId)
+            },
+            onRemoteDocumentSync = { _, syncedDoc ->
+                applyRemoteDocumentSync(syncedDoc)
+            },
+            onDisconnected = { _ ->
+                collabRelayClient = null
+                remoteLiveStrokeMap.clear()
+                remoteCursorMap.clear()
+                _collabState.update { cur ->
+                    CollabSessionSnapshot(discoveredRooms = cur.discoveredRooms)
+                }
+            }
+        )
+        collabRelayClient = relayClient
+
+        collabJoinJob = scope.launch {
+            when (val outcome = relayClient.connect()) {
+                is CollabConnectOutcome.Accepted -> {
+                    val payload = outcome.payload
+                    undoStack.clear()
+                    redoStack.clear()
+                    localAuthoredStrokeIds.clear()
+                    _editorState.update {
+                        it.copy(
+                            document = payload.document,
+                            saveStatus = DesktopSaveStatus.DIRTY,
+                            canUndo = false,
+                            canRedo = false,
+                            viewportFitCounter = it.viewportFitCounter + 1
+                        )
+                    }
+                    _collabState.update { cur ->
+                        cur.copy(
+                            role = CollabRole.GUEST,
+                            connectionMode = CollabConnectionMode.INTERNET_RELAY,
+                            roomCode = RelayDirectory.normalizeRoomCode(roomCode),
+                            roomName = payload.roomName,
+                            localPeerId = payload.assignedPeerId,
+                            hostAddresses = emptyList(),
+                            pin = pin.trim(),
+                            maxParticipants = payload.maxParticipants,
+                            peers = payload.peers,
+                            isConnecting = false,
+                            rejectReason = null,
+                            connectionFailed = false
+                        )
+                    }
+                }
+
+                is CollabConnectOutcome.Rejected -> {
+                    collabRelayClient = null
+                    _collabState.update { it.copy(isConnecting = false, rejectReason = outcome.reason) }
+                }
+
+                is CollabConnectOutcome.Failed -> {
+                    collabRelayClient = null
+                    _collabState.update { it.copy(isConnecting = false, connectionFailed = true) }
+                }
+            }
+        }
     }
 
     fun joinCollabRoom(
@@ -1051,6 +1238,8 @@ class DesktopStudioController {
                     _collabState.update { cur ->
                         cur.copy(
                             role = CollabRole.GUEST,
+                            connectionMode = CollabConnectionMode.LOCAL_LAN,
+                            roomCode = "",
                             roomName = payload.roomName,
                             localPeerId = payload.assignedPeerId,
                             hostAddresses = listOf(hostAddress.trim()),
@@ -1082,10 +1271,16 @@ class DesktopStudioController {
     }
 
     fun stopCollabSession() {
+        collabJoinJob?.cancel()
+        collabJoinJob = null
         collabHost?.stop()
         collabHost = null
         collabClient?.disconnect()
         collabClient = null
+        collabRelayHost?.stop()
+        collabRelayHost = null
+        collabRelayClient?.disconnect()
+        collabRelayClient = null
         remoteLiveStrokeMap.clear()
         remoteCursorMap.clear()
         _collabState.update { cur ->
@@ -1153,8 +1348,14 @@ class DesktopStudioController {
 
     private fun broadcastPacket(packet: CollabPacket) {
         when (_collabState.value.role) {
-            CollabRole.HOST -> collabHost?.broadcastFromHost(packet)
-            CollabRole.GUEST -> collabClient?.send(packet)
+            CollabRole.HOST -> {
+                collabHost?.broadcastFromHost(packet)
+                collabRelayHost?.broadcastFromHost(packet)
+            }
+            CollabRole.GUEST -> {
+                collabClient?.send(packet)
+                collabRelayClient?.send(packet)
+            }
             CollabRole.OFFLINE -> Unit
         }
     }

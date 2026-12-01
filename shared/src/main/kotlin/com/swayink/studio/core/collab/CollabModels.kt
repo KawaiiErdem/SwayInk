@@ -36,11 +36,17 @@ enum class CollabRole {
     GUEST
 }
 
+enum class CollabConnectionMode {
+    INTERNET_RELAY,
+    LOCAL_LAN
+}
+
 @Serializable
 enum class CollabRejectReason {
     ROOM_FULL,
     INVALID_PIN,
-    INVALID_REQUEST
+    INVALID_REQUEST,
+    ROOM_NOT_FOUND
 }
 
 @Serializable
@@ -173,15 +179,21 @@ sealed interface CollabPacket {
 
     @Serializable
     @SerialName("ping")
-    data class PingPacket(val ts: Long) : CollabPacket
+    data class PingPacket(val ts: Long, val peerId: String = "") : CollabPacket
 
     @Serializable
     @SerialName("pong")
     data class PongPacket(val ts: Long) : CollabPacket
+
+    @Serializable
+    @SerialName("peer_leave")
+    data class PeerLeavePacket(val peerId: String) : CollabPacket
 }
 
 data class CollabSessionSnapshot(
     val role: CollabRole = CollabRole.OFFLINE,
+    val connectionMode: CollabConnectionMode = CollabConnectionMode.INTERNET_RELAY,
+    val roomCode: String = "",
     val roomName: String = "",
     val localPeerId: String = "",
     val hostAddresses: List<String> = emptyList(),

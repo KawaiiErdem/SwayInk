@@ -8,9 +8,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.swayink.studio.canvas.ActiveTool
 import com.swayink.studio.core.collab.CollabConnectOutcome
+import com.swayink.studio.core.collab.CollabConnectionMode
 import com.swayink.studio.core.collab.CollabPacket
 import com.swayink.studio.core.collab.CollabPeer
 import com.swayink.studio.core.collab.CollabRejectReason
+import com.swayink.studio.core.collab.CollabRelayClient
+import com.swayink.studio.core.collab.CollabRelayHost
 import com.swayink.studio.core.collab.CollabRole
 import com.swayink.studio.core.collab.CollabRoomClient
 import com.swayink.studio.core.collab.CollabRoomHost
@@ -193,6 +196,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val localCollabStrokeStack = ArrayDeque<CollabUndoEntry>()
     private var collabHost: CollabRoomHost? = null
     private var collabClient: CollabRoomClient? = null
+    private var collabRelayHost: CollabRelayHost? = null
+    private var collabRelayClient: CollabRelayClient? = null
     private var collabJoinJob: Job? = null
     private var docSyncJob: Job? = null
     private val lanDiscovery = LanRoomDiscovery(viewModelScope)
@@ -1436,6 +1441,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 state.copy(
                     collabState = state.collabState.copy(
                         role = CollabRole.HOST,
+                        connectionMode = CollabConnectionMode.LOCAL_LAN,
+                        roomCode = "",
                         roomName = cleanRoom,
                         localPeerId = host.hostPeerId,
                         hostAddresses = addrs,
@@ -1464,8 +1471,199 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun startInternetCollabHost(
+        displayName: String,
+        roomName: String,
+        maxParticipants: Int = DEFAULT_COLLAB_PARTICIPANTS,
+        pin: String = ""
+    ) {
+        leaveOrStopCollab()
+        val cleanName = displayName.trim().ifBlank { "Host" }.take(24)
+        if (_uiState.value.spenSettings.collabDisplayName != cleanName) {
+            updateSPenSettings(_uiState.value.spenSettings.copy(collabDisplayName = cleanName))
+        }
+        val cleanRoom = roomName.trim().ifBlank { _uiState.value.document.name }.ifBlank { "SwayInk Room" }
+        _uiState.update {
+            it.copy(
+                collabState = it.collabState.copy(
+                    connectionMode = CollabConnectionMode.INTERNET_RELAY,
+                    isConnecting = true,
+                    rejectReason = null,
+                    connectionFailed = false
+                )
+            )
+        }
+
+        val relayHost = CollabRelayHost(
+            scope = viewModelScope,
+            roomName = cleanRoom,
+            hostDisplayName = cleanName,
+            initialMaxParticipants = maxParticipants.coerceIn(MIN_COLLAB_PARTICIPANTS, MAX_COLLAB_PARTICIPANTS),
+            pin = pin.trim(),
+            documentProvider = { _uiState.value.document },
+            onPeersChanged = { peers, cap -> onCollabPeersChanged(peers, cap) },
+            onRemoteCursor = { cursor -> onCollabRemoteCursor(cursor) },
+            onRemoteLiveStroke = { peerId, layerId, stroke, isFinished ->
+                onCollabRemoteLiveStroke(peerId, layerId, stroke, isFinished)
+            },
+            onRemoteStrokeCommitted = { peerId, frameIdx, layerId, stroke ->
+                onCollabRemoteStrokeCommitted(frameIdx, layerId, peerId, stroke)
+            },
+            onRemoteUndoStroke = { _, frameIdx, layerId, strokeId ->
+                onCollabRemoteUndoStroke(frameIdx, layerId, strokeId)
+            },
+            onRemoteDocumentSync = { _, remoteDoc ->
+                onCollabRemoteDocumentSync(remoteDoc)
+            },
+            onDisconnected = {
+                viewModelScope.launch { resetCollabClientState() }
+            }
+        )
+        collabRelayHost = relayHost
+        collabJoinJob = viewModelScope.launch {
+            val code = relayHost.start()
+            if (code != null) {
+                lanDiscovery.stop()
+                _uiState.update { state ->
+                    state.copy(
+                        collabState = state.collabState.copy(
+                            role = CollabRole.HOST,
+                            connectionMode = CollabConnectionMode.INTERNET_RELAY,
+                            roomCode = code,
+                            roomName = cleanRoom,
+                            localPeerId = relayHost.hostPeerId,
+                            hostAddresses = emptyList(),
+                            pin = pin.trim(),
+                            maxParticipants = relayHost.maxParticipants,
+                            peers = relayHost.currentPeers(),
+                            isConnecting = false,
+                            rejectReason = null,
+                            connectionFailed = false
+                        )
+                    )
+                }
+            } else {
+                relayHost.stop()
+                collabRelayHost = null
+                _uiState.update { state ->
+                    state.copy(
+                        collabState = state.collabState.copy(
+                            role = CollabRole.OFFLINE,
+                            isConnecting = false,
+                            connectionFailed = true
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun updateCollabMaxParticipants(newMax: Int) {
         collabHost?.updateMaxParticipants(newMax)
+        collabRelayHost?.updateMaxParticipants(newMax)
+    }
+
+    fun joinInternetCollabRoom(
+        displayName: String,
+        roomCode: String,
+        pin: String = ""
+    ) {
+        leaveOrStopCollab()
+        val cleanName = displayName.trim().ifBlank { "Artist" }.take(24)
+        if (_uiState.value.spenSettings.collabDisplayName != cleanName) {
+            updateSPenSettings(_uiState.value.spenSettings.copy(collabDisplayName = cleanName))
+        }
+        _uiState.update {
+            it.copy(
+                collabState = it.collabState.copy(
+                    connectionMode = CollabConnectionMode.INTERNET_RELAY,
+                    isConnecting = true,
+                    rejectReason = null,
+                    connectionFailed = false
+                )
+            )
+        }
+
+        val relayClient = CollabRelayClient(
+            scope = viewModelScope,
+            rawRoomCode = roomCode,
+            displayName = cleanName,
+            pin = pin.trim(),
+            onPeersChanged = { peers, cap -> onCollabPeersChanged(peers, cap) },
+            onRemoteCursor = { cursor -> onCollabRemoteCursor(cursor) },
+            onRemoteLiveStroke = { peerId, layerId, stroke, isFinished ->
+                onCollabRemoteLiveStroke(peerId, layerId, stroke, isFinished)
+            },
+            onRemoteStrokeCommitted = { peerId, frameIdx, layerId, stroke ->
+                onCollabRemoteStrokeCommitted(frameIdx, layerId, peerId, stroke)
+            },
+            onRemoteUndoStroke = { _, frameIdx, layerId, strokeId ->
+                onCollabRemoteUndoStroke(frameIdx, layerId, strokeId)
+            },
+            onRemoteDocumentSync = { _, remoteDoc ->
+                onCollabRemoteDocumentSync(remoteDoc)
+            },
+            onDisconnected = {
+                viewModelScope.launch { resetCollabClientState() }
+            }
+        )
+        collabRelayClient = relayClient
+        collabJoinJob = viewModelScope.launch {
+            when (val outcome = relayClient.connect()) {
+                is CollabConnectOutcome.Accepted -> {
+                    lanDiscovery.stop()
+                    val accepted = outcome.payload
+                    val syncedDoc = accepted.document.copy(id = _uiState.value.document.id)
+                    _uiState.update { state ->
+                        state.copy(
+                            document = syncedDoc,
+                            collabState = state.collabState.copy(
+                                role = CollabRole.GUEST,
+                                connectionMode = CollabConnectionMode.INTERNET_RELAY,
+                                roomCode = com.swayink.studio.core.collab.RelayDirectory.normalizeRoomCode(roomCode),
+                                roomName = accepted.roomName,
+                                localPeerId = accepted.assignedPeerId,
+                                hostAddresses = emptyList(),
+                                pin = pin.trim(),
+                                maxParticipants = accepted.maxParticipants,
+                                peers = accepted.peers,
+                                isConnecting = false,
+                                rejectReason = null,
+                                connectionFailed = false
+                            )
+                        )
+                    }
+                }
+
+                is CollabConnectOutcome.Rejected -> {
+                    collabRelayClient = null
+                    _uiState.update { state ->
+                        state.copy(
+                            collabState = state.collabState.copy(
+                                role = CollabRole.OFFLINE,
+                                isConnecting = false,
+                                rejectReason = outcome.reason,
+                                connectionFailed = false
+                            )
+                        )
+                    }
+                }
+
+                is CollabConnectOutcome.Failed -> {
+                    collabRelayClient = null
+                    _uiState.update { state ->
+                        state.copy(
+                            collabState = state.collabState.copy(
+                                role = CollabRole.OFFLINE,
+                                isConnecting = false,
+                                rejectReason = null,
+                                connectionFailed = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun joinCollabRoom(
@@ -1531,6 +1729,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             document = syncedDoc,
                             collabState = state.collabState.copy(
                                 role = CollabRole.GUEST,
+                                connectionMode = CollabConnectionMode.LOCAL_LAN,
+                                roomCode = "",
                                 roomName = accepted.roomName,
                                 localPeerId = accepted.assignedPeerId,
                                 hostAddresses = listOf(hostAddress.trim()),
@@ -1584,6 +1784,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         collabHost = null
         collabClient?.disconnect()
         collabClient = null
+        collabRelayHost?.stop()
+        collabRelayHost = null
+        collabRelayClient?.disconnect()
+        collabRelayClient = null
         resetCollabClientState()
     }
 
@@ -1631,6 +1835,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun sendCollabPacket(packet: CollabPacket) {
         collabHost?.broadcastFromHost(packet)
         collabClient?.send(packet)
+        collabRelayHost?.broadcastFromHost(packet)
+        collabRelayClient?.send(packet)
     }
 
     private fun scheduleDocumentSyncBroadcast(immediate: Boolean) {
@@ -1868,11 +2074,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(exportState = ExportState.Running(progress, msg)) }
                 }
                 _uiState.update { it.copy(exportState = result) }
-            } catch (e: Exception) {
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
                         exportState = ExportState.Failed(
-                            e.localizedMessage ?: "Dışa aktarma sırasında beklenmeyen bir hata oluştu"
+                            t.localizedMessage ?: "Dışa aktarma sırasında beklenmeyen bir hata oluştu"
                         )
                     )
                 }

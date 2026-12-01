@@ -9,6 +9,7 @@ import com.swayink.studio.core.engine.Stroke
 import com.swayink.studio.export.ExportConfig
 import com.swayink.studio.export.ExportFormat
 import com.swayink.studio.export.GifEncoder
+import com.swayink.studio.export.resolveExportDimensions
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.BlendMode
 import org.jetbrains.skia.Canvas
@@ -270,9 +271,7 @@ class DesktopSceneRenderer(
         currentTimeSec: Float,
         onProgress: (Float) -> Unit = {}
     ): ByteArray {
-        val scale = (config.scalePercent.coerceIn(25, 200) / 100f)
-        val outW = (document.canvasWidth * scale).roundToInt().coerceAtLeast(16)
-        val outH = (document.canvasHeight * scale).roundToInt().coerceAtLeast(16)
+        val (outW, outH) = resolveExportDimensions(document.canvasWidth, document.canvasHeight, config)
         val exportDoc = if (config.format == ExportFormat.JPG || !config.includeTransparency) {
             document.copy(
                 transparentBackground = false,
