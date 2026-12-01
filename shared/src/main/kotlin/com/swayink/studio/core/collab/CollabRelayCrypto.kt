@@ -23,8 +23,8 @@ data class RelayEndpoint(
 
 object RelayDirectory {
     val defaults: List<RelayEndpoint> = listOf(
-        RelayEndpoint('E', "broker.emqx.io", 8883, useTls = true),
         RelayEndpoint('H', "broker.hivemq.com", 8883, useTls = true),
+        RelayEndpoint('E', "broker.emqx.io", 8883, useTls = true),
         RelayEndpoint('M', "test.mosquitto.org", 8883, useTls = true)
     )
 
@@ -48,7 +48,7 @@ object RelayDirectory {
         val cleaned = raw.trim().uppercase().replace(Regex("[^A-Z0-9-]"), "")
         return when {
             roomCodeRegex.matches(cleaned) -> cleaned
-            cleaned.length == 6 && cleaned.all { it.isLetterOrDigit() } -> "E-$cleaned"
+            cleaned.length == 6 && cleaned.all { it.isLetterOrDigit() } -> "${defaults.first().codePrefix}-$cleaned"
             cleaned.length == 7 && cleaned[1] != '-' && cleaned.all { it.isLetterOrDigit() } ->
                 "${cleaned[0]}-${cleaned.substring(1)}"
             else -> ""

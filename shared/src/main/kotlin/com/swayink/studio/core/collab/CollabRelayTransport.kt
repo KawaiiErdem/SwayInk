@@ -11,8 +11,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 private class RelayTopics(val roomCode: String) {
     private val hash = CollabRelayCrypto.roomTopicHash(roomCode)
@@ -25,8 +27,16 @@ private fun isReliablePacket(packet: CollabPacket): Boolean = when (packet) {
     is CollabPacket.CursorUpdate,
     is CollabPacket.LiveStrokePacket,
     is CollabPacket.PingPacket,
-    is CollabPacket.PongPacket -> false
+    is CollabPacket.PongPacket,
+    is CollabPacket.RoomSeqPulse -> false
     else -> true
+}
+
+private fun isDurableRoomOp(packet: CollabPacket): Boolean = when (packet) {
+    is CollabPacket.StrokeCommittedPacket,
+    is CollabPacket.UndoStrokePacket,
+    is CollabPacket.DocumentSyncPacket -> true
+    else -> false
 }
 
 class CollabRelayHost(
@@ -48,7 +58,9 @@ class CollabRelayHost(
     private class GuestRecord(
         val peer: CollabPeer,
         val clientId: String,
-        @Volatile var lastSeenMs: Long = System.currentTimeMillis()
+        @Volatile var lastSeenMs: Long = System.currentTimeMillis(),
+        var nextExpectedOpSeq: Long = 1L,
+        val bufferedOps: TreeMap<Long, CollabPacket> = TreeMap()
     )
 
     val hostPeerId: String = "host"
@@ -65,6 +77,14 @@ class CollabRelayHost(
         initialMaxParticipants.coerceIn(MIN_COLLAB_PARTICIPANTS, MAX_COLLAB_PARTICIPANTS)
     )
     private val joinLock = Any()
+    private val logLock = Any()
+    private val maxLogEntries = 512
+    private var currentRoomSeq: Long = 0L
+    private val roomOpLog = LinkedHashMap<Long, CollabPacket>()
+
+    @Volatile
+    private var lastRoomOpMs: Long = 0L
+
     private val peersMap = ConcurrentHashMap<String, CollabPeer>()
     private val guests = ConcurrentHashMap<String, GuestRecord>()
     private val clientIdToPeerId = ConcurrentHashMap<String, String>()
@@ -83,6 +103,7 @@ class CollabRelayHost(
     private var running = false
 
     private var watchdogJob: Job? = null
+    private var seqPulseJob: Job? = null
 
     val roomCode: String
         get() = activeRoomCode
@@ -126,6 +147,11 @@ class CollabRelayHost(
                 peersMap.clear()
                 guests.clear()
                 clientIdToPeerId.clear()
+                synchronized(logLock) {
+                    currentRoomSeq = 0L
+                    roomOpLog.clear()
+                }
+                lastRoomOpMs = 0L
                 peersMap[hostPeerId] = hostPeer
                 onPeersChanged(currentPeers(), maxLimit.get())
 
@@ -133,6 +159,22 @@ class CollabRelayHost(
                     while (isActive && running) {
                         delay(10_000L)
                         pruneSilentGuests()
+                    }
+                }
+                seqPulseJob = scope.launch(Dispatchers.IO) {
+                    var ticks = 0
+                    while (isActive && running) {
+                        delay(1000L)
+                        if (!running) break
+                        ticks++
+                        if (guests.isEmpty()) continue
+                        val t = topics ?: continue
+                        val latest = synchronized(logLock) { currentRoomSeq }
+                        if (latest <= 0L) continue
+                        val recentActivity = (System.currentTimeMillis() - lastRoomOpMs) <= 15_000L
+                        if (recentActivity || ticks % 5 == 0) {
+                            publishPacket(t.roomBroadcast, CollabPacket.RoomSeqPulse(latest))
+                        }
                     }
                 }
                 return candidateCode
@@ -154,7 +196,26 @@ class CollabRelayHost(
     fun broadcastFromHost(packet: CollabPacket) {
         if (!running) return
         val t = topics ?: return
-        publishPacket(t.roomBroadcast, stampBlankPeerId(packet, hostPeerId))
+        val stamped = stampBlankPeerId(packet, hostPeerId)
+        if (isDurableRoomOp(stamped)) {
+            recordAndBroadcastRoomOp(t, stamped)
+        } else {
+            publishPacket(t.roomBroadcast, stamped)
+        }
+    }
+
+    private fun recordAndBroadcastRoomOp(t: RelayTopics, stampedOp: CollabPacket) {
+        val seq = synchronized(logLock) {
+            val nextSeq = ++currentRoomSeq
+            roomOpLog[nextSeq] = stampedOp
+            if (roomOpLog.size > maxLogEntries) {
+                val oldestKey = roomOpLog.keys.firstOrNull()
+                if (oldestKey != null) roomOpLog.remove(oldestKey)
+            }
+            lastRoomOpMs = System.currentTimeMillis()
+            nextSeq
+        }
+        publishPacket(t.roomBroadcast, CollabPacket.RoomEventPacket(seq, stampedOp))
     }
 
     fun stop() {
@@ -166,6 +227,8 @@ class CollabRelayHost(
         running = false
         watchdogJob?.cancel()
         watchdogJob = null
+        seqPulseJob?.cancel()
+        seqPulseJob = null
         val t = topics
         val code = activeRoomCode
         val clientToClose = mqtt
@@ -174,6 +237,11 @@ class CollabRelayHost(
         peersMap.clear()
         guests.clear()
         clientIdToPeerId.clear()
+        synchronized(logLock) {
+            currentRoomSeq = 0L
+            roomOpLog.clear()
+        }
+        lastRoomOpMs = 0L
 
         if (clientToClose != null && t != null && code.isNotEmpty() && !notifyDisconnect) {
             runCatching {
@@ -212,8 +280,12 @@ class CollabRelayHost(
                 }
             }
 
+            is CollabPacket.ClientOpPacket -> handleClientOp(t, packet)
+
+            is CollabPacket.SyncRangeRequest -> handleSyncRangeRequest(t, packet)
+
             else -> {
-                val senderPeerId = extractPeerId(packet) ?: return
+                val senderPeerId = extractPacketPeerId(packet) ?: return
                 val guest = guests[senderPeerId] ?: return
                 guest.lastSeenMs = System.currentTimeMillis()
                 handleGuestPacket(t, guest.peer, packet)
@@ -221,13 +293,86 @@ class CollabRelayHost(
         }
     }
 
-    private fun extractPeerId(packet: CollabPacket): String? = when (packet) {
-        is CollabPacket.CursorUpdate -> packet.peerId
-        is CollabPacket.LiveStrokePacket -> packet.peerId
-        is CollabPacket.StrokeCommittedPacket -> packet.peerId
-        is CollabPacket.UndoStrokePacket -> packet.peerId
-        is CollabPacket.DocumentSyncPacket -> packet.peerId
-        else -> null
+    private fun handleClientOp(t: RelayTopics, packet: CollabPacket.ClientOpPacket) {
+        val guest = guests[packet.peerId] ?: return
+        guest.lastSeenMs = System.currentTimeMillis()
+        publishPacket(t.joinReply(guest.clientId), CollabPacket.ClientOpAckPacket(guest.peer.peerId, packet.opSeq))
+
+        val readyOps = ArrayList<CollabPacket>()
+        synchronized(logLock) {
+            if (packet.opSeq >= guest.nextExpectedOpSeq) {
+                if (!guest.bufferedOps.containsKey(packet.opSeq) && guest.bufferedOps.size < maxLogEntries) {
+                    guest.bufferedOps[packet.opSeq] = packet.inner
+                }
+                while (true) {
+                    val nextOp = guest.bufferedOps.remove(guest.nextExpectedOpSeq) ?: break
+                    guest.nextExpectedOpSeq += 1L
+                    readyOps.add(nextOp)
+                }
+            }
+        }
+        if (readyOps.isEmpty()) return
+
+        for (rawInner in readyOps) {
+            val safeInner = stampBlankPeerId(rawInner, guest.peer.peerId, overwrite = true)
+            dispatchGuestDurableOpLocally(guest.peer, safeInner)
+            if (isDurableRoomOp(safeInner)) {
+                recordAndBroadcastRoomOp(t, safeInner)
+            } else {
+                publishPacket(t.roomBroadcast, safeInner)
+            }
+        }
+    }
+
+    private fun handleSyncRangeRequest(t: RelayTopics, req: CollabPacket.SyncRangeRequest) {
+        val guest = guests[req.peerId] ?: return
+        guest.lastSeenMs = System.currentTimeMillis()
+        val replyTopic = t.joinReply(req.clientId.ifBlank { guest.clientId })
+
+        val batch: List<CollabPacket.RoomEventPacket>?
+        val latestSeq: Long
+        synchronized(logLock) {
+            latestSeq = currentRoomSeq
+            if (req.fromRoomSeq <= 0L || req.fromRoomSeq > latestSeq) return
+            val oldest = roomOpLog.keys.firstOrNull()
+            if (oldest != null && req.fromRoomSeq >= oldest) {
+                val collected = ArrayList<CollabPacket.RoomEventPacket>(24)
+                var seq = req.fromRoomSeq
+                while (seq <= latestSeq && collected.size < 24) {
+                    val op = roomOpLog[seq]
+                    if (op != null) {
+                        collected.add(CollabPacket.RoomEventPacket(seq, op))
+                    }
+                    seq++
+                }
+                batch = collected
+            } else {
+                batch = null
+            }
+        }
+
+        if (batch != null) {
+            if (batch.isNotEmpty()) {
+                publishPacket(replyTopic, CollabPacket.RoomEventBatchPacket(batch, latestSeq))
+            }
+        } else {
+            publishPacket(
+                replyTopic,
+                CollabPacket.DocumentSyncPacket(hostPeerId, documentProvider(), latestRoomSeq = latestSeq)
+            )
+        }
+    }
+
+    private fun dispatchGuestDurableOpLocally(sender: CollabPeer, safePacket: CollabPacket) {
+        when (safePacket) {
+            is CollabPacket.StrokeCommittedPacket ->
+                onRemoteStrokeCommitted(sender.peerId, safePacket.frameIndex, safePacket.layerId, safePacket.stroke)
+            is CollabPacket.UndoStrokePacket ->
+                onRemoteUndoStroke(sender.peerId, safePacket.frameIndex, safePacket.layerId, safePacket.strokeId)
+            is CollabPacket.DocumentSyncPacket ->
+                onRemoteDocumentSync(sender.peerId, safePacket.document)
+            else -> Unit
+        }
     }
 
     private fun handleJoinRequest(t: RelayTopics, req: CollabPacket.JoinRequest) {
@@ -241,6 +386,7 @@ class CollabRelayHost(
         val peerSnapshot: List<CollabPeer>
         val cap: Int
         val docSnapshot: ProjectDocument
+        val seqSnapshot: Long
         synchronized(joinLock) {
             cap = maxLimit.get()
             if (!running) {
@@ -253,6 +399,7 @@ class CollabRelayHost(
                 existingGuest.lastSeenMs = System.currentTimeMillis()
                 assignedPeer = existingGuest.peer
                 peerSnapshot = currentPeers()
+                seqSnapshot = synchronized(logLock) { currentRoomSeq }
                 docSnapshot = documentProvider()
             } else {
                 if (peersMap.size >= cap) {
@@ -274,6 +421,7 @@ class CollabRelayHost(
                     clientIdToPeerId[req.clientId] = peerId
                 }
                 peerSnapshot = currentPeers()
+                seqSnapshot = synchronized(logLock) { currentRoomSeq }
                 docSnapshot = documentProvider()
             }
         }
@@ -286,7 +434,8 @@ class CollabRelayHost(
                 roomName = roomName,
                 maxParticipants = cap,
                 peers = peerSnapshot,
-                document = docSnapshot
+                document = docSnapshot,
+                initialRoomSeq = seqSnapshot
             )
         )
         publishPacket(t.roomBroadcast, CollabPacket.PeerListUpdate(peerSnapshot, cap))
@@ -297,7 +446,9 @@ class CollabRelayHost(
         when (packet) {
             is CollabPacket.CursorUpdate -> {
                 val safe = packet.copy(peerId = sender.peerId)
-                publishPacket(t.roomBroadcast, safe)
+                if (guests.size > 1) {
+                    publishPacket(t.roomBroadcast, safe)
+                }
                 onRemoteCursor(
                     RemoteCursorState(
                         peerId = sender.peerId,
@@ -313,26 +464,28 @@ class CollabRelayHost(
 
             is CollabPacket.LiveStrokePacket -> {
                 val safe = packet.copy(peerId = sender.peerId)
-                publishPacket(t.roomBroadcast, safe)
+                if (guests.size > 1) {
+                    publishPacket(t.roomBroadcast, safe)
+                }
                 onRemoteLiveStroke(sender.peerId, safe.layerId, safe.stroke, safe.isFinished)
             }
 
             is CollabPacket.StrokeCommittedPacket -> {
                 val safe = packet.copy(peerId = sender.peerId)
-                publishPacket(t.roomBroadcast, safe)
-                onRemoteStrokeCommitted(sender.peerId, safe.frameIndex, safe.layerId, safe.stroke)
+                dispatchGuestDurableOpLocally(sender, safe)
+                recordAndBroadcastRoomOp(t, safe)
             }
 
             is CollabPacket.UndoStrokePacket -> {
                 val safe = packet.copy(peerId = sender.peerId)
-                publishPacket(t.roomBroadcast, safe)
-                onRemoteUndoStroke(sender.peerId, safe.frameIndex, safe.layerId, safe.strokeId)
+                dispatchGuestDurableOpLocally(sender, safe)
+                recordAndBroadcastRoomOp(t, safe)
             }
 
             is CollabPacket.DocumentSyncPacket -> {
                 val safe = packet.copy(peerId = sender.peerId)
-                publishPacket(t.roomBroadcast, safe)
-                onRemoteDocumentSync(sender.peerId, safe.document)
+                dispatchGuestDurableOpLocally(sender, safe)
+                recordAndBroadcastRoomOp(t, safe)
             }
 
             else -> Unit
@@ -398,8 +551,22 @@ class CollabRelayClient(
     private val onRemoteDocumentSync: (peerId: String, document: ProjectDocument) -> Unit,
     private val onDisconnected: (String) -> Unit
 ) {
+    private class PendingClientOp(
+        val opSeq: Long,
+        val packet: CollabPacket.ClientOpPacket,
+        @Volatile var lastSentMs: Long,
+        @Volatile var attempts: Int = 1
+    )
+
     internal val clientId = newStudioId().replace("-", "").take(12)
     private val assembler = CollabChunkAssembler()
+    private val syncLock = Any()
+    private val clientOpSeqGen = AtomicLong(0L)
+    private val pendingClientOps = ConcurrentHashMap<Long, PendingClientOp>()
+    private var lastAppliedRoomSeq: Long = 0L
+    private var highestSeenRoomSeq: Long = 0L
+    private val bufferedRoomEvents = TreeMap<Long, CollabPacket>()
+    private var lastGapReqMs: Long = 0L
 
     @Volatile
     private var mqtt: SimpleMqttClient? = null
@@ -420,6 +587,19 @@ class CollabRelayClient(
     private var knownPeers: List<CollabPeer> = emptyList()
     private var handshakeResult: CompletableDeferred<CollabConnectOutcome>? = null
     private var heartbeatJob: Job? = null
+    private var reliabilityJob: Job? = null
+
+    private fun clearReliabilityState() {
+        reliabilityJob?.cancel()
+        reliabilityJob = null
+        pendingClientOps.clear()
+        synchronized(syncLock) {
+            lastAppliedRoomSeq = 0L
+            highestSeenRoomSeq = 0L
+            bufferedRoomEvents.clear()
+            lastGapReqMs = 0L
+        }
+    }
 
     suspend fun connect(): CollabConnectOutcome {
         val parsed = RelayDirectory.parseRoomCode(rawRoomCode, customEndpoint)
@@ -431,6 +611,7 @@ class CollabRelayClient(
         val joinTopic = t.joinReply(clientId)
         val resultDeferred = CompletableDeferred<CollabConnectOutcome>()
         handshakeResult = resultDeferred
+        clearReliabilityState()
 
         val lwtBytes = CollabPayloadFramer.frame(
             CollabRelayCrypto.encryptPacket(code, CollabPacket.PeerLeavePacket(clientId))
@@ -449,6 +630,7 @@ class CollabRelayClient(
                 if (connected) {
                     connected = false
                     heartbeatJob?.cancel()
+                    clearReliabilityState()
                     onDisconnected(reason)
                 }
             }
@@ -486,15 +668,30 @@ class CollabRelayClient(
 
         return when (outcome) {
             is CollabConnectOutcome.Accepted -> {
-                connected = true
+                synchronized(syncLock) {
+                    lastAppliedRoomSeq = outcome.payload.initialRoomSeq
+                    if (highestSeenRoomSeq < lastAppliedRoomSeq) {
+                        highestSeenRoomSeq = lastAppliedRoomSeq
+                    }
+                    bufferedRoomEvents.keys.removeIf { it <= lastAppliedRoomSeq }
+                }
                 localPeerId = outcome.payload.assignedPeerId
                 knownPeers = outcome.payload.peers
+                connected = true
                 heartbeatJob = scope.launch(Dispatchers.IO) {
                     while (isActive && connected) {
                         delay(15_000L)
                         if (connected) {
                             send(CollabPacket.PingPacket(System.currentTimeMillis(), localPeerId))
                         }
+                    }
+                }
+                reliabilityJob = scope.launch(Dispatchers.IO) {
+                    delay(60L)
+                    while (isActive && connected) {
+                        drainBufferedAndRequestGaps()
+                        retryPendingClientOps()
+                        delay(450L)
                     }
                 }
                 outcome
@@ -520,8 +717,19 @@ class CollabRelayClient(
     fun send(packet: CollabPacket) {
         val t = topics ?: return
         if (!connected) return
-        val stamped = if (packet is CollabPacket.PingPacket) packet else stampPeerId(packet)
-        publishPacket(t.hostInbox, stamped)
+        val stamped = if (packet is CollabPacket.PingPacket) {
+            packet
+        } else {
+            stampBlankPeerId(packet, localPeerId, overwrite = true)
+        }
+        if (isDurableRoomOp(stamped)) {
+            val opSeq = clientOpSeqGen.incrementAndGet()
+            val wrapped = CollabPacket.ClientOpPacket(localPeerId, opSeq, stamped)
+            pendingClientOps[opSeq] = PendingClientOp(opSeq, wrapped, System.currentTimeMillis())
+            publishPacket(t.hostInbox, wrapped)
+        } else {
+            publishPacket(t.hostInbox, stamped)
+        }
     }
 
     fun disconnect() {
@@ -532,6 +740,7 @@ class CollabRelayClient(
         connected = false
         heartbeatJob?.cancel()
         heartbeatJob = null
+        clearReliabilityState()
         val clientToClose = mqtt
         mqtt = null
         if (clientToClose != null) {
@@ -550,19 +759,6 @@ class CollabRelayClient(
         }
     }
 
-    private fun stampPeerId(packet: CollabPacket): CollabPacket {
-        val id = localPeerId
-        if (id.isEmpty()) return packet
-        return when (packet) {
-            is CollabPacket.CursorUpdate -> packet.copy(peerId = id)
-            is CollabPacket.LiveStrokePacket -> packet.copy(peerId = id)
-            is CollabPacket.StrokeCommittedPacket -> packet.copy(peerId = id)
-            is CollabPacket.UndoStrokePacket -> packet.copy(peerId = id)
-            is CollabPacket.DocumentSyncPacket -> packet.copy(peerId = id)
-            else -> packet
-        }
-    }
-
     private fun handleIncomingFrame(code: String, joinTopic: String, topic: String, rawFrame: ByteArray) {
         val encrypted = assembler.feed(rawFrame) ?: return
         val packet = CollabRelayCrypto.decryptPacket(code, encrypted) ?: return
@@ -576,6 +772,15 @@ class CollabRelayClient(
                 is CollabPacket.JoinRejected -> {
                     deferred?.complete(CollabConnectOutcome.Rejected(packet.reason))
                 }
+                is CollabPacket.ClientOpAckPacket -> {
+                    pendingClientOps.remove(packet.opSeq)
+                }
+                is CollabPacket.RoomEventBatchPacket -> {
+                    ingestRoomEvents(packet.events, packet.latestRoomSeq)
+                }
+                is CollabPacket.DocumentSyncPacket -> {
+                    handleSnapshotResync(packet)
+                }
                 else -> Unit
             }
             return
@@ -586,6 +791,7 @@ class CollabRelayClient(
                 val wasConnected = connected
                 connected = false
                 heartbeatJob?.cancel()
+                clearReliabilityState()
                 mqtt?.disconnect()
                 mqtt = null
                 if (wasConnected) {
@@ -619,6 +825,14 @@ class CollabRelayClient(
                 onRemoteLiveStroke(packet.peerId, packet.layerId, packet.stroke, packet.isFinished)
             }
 
+            is CollabPacket.RoomEventPacket -> {
+                ingestRoomEvents(listOf(packet), packet.roomSeq)
+            }
+
+            is CollabPacket.RoomSeqPulse -> {
+                handleSeqPulse(packet.latestRoomSeq)
+            }
+
             is CollabPacket.StrokeCommittedPacket -> {
                 if (packet.peerId == localPeerId) return
                 onRemoteStrokeCommitted(packet.peerId, packet.frameIndex, packet.layerId, packet.stroke)
@@ -634,6 +848,139 @@ class CollabRelayClient(
                 onRemoteDocumentSync(packet.peerId, packet.document)
             }
 
+            else -> Unit
+        }
+    }
+
+    private fun ingestRoomEvents(events: List<CollabPacket.RoomEventPacket>, reportedLatestSeq: Long) {
+        val readyToDispatch = ArrayList<CollabPacket>()
+        var missingFrom: Long? = null
+        val now = System.currentTimeMillis()
+        synchronized(syncLock) {
+            if (reportedLatestSeq > highestSeenRoomSeq) {
+                highestSeenRoomSeq = reportedLatestSeq
+            }
+            for (ev in events) {
+                if (ev.roomSeq > highestSeenRoomSeq) {
+                    highestSeenRoomSeq = ev.roomSeq
+                }
+                if (ev.roomSeq > lastAppliedRoomSeq) {
+                    bufferedRoomEvents[ev.roomSeq] = ev.inner
+                }
+            }
+            if (connected) {
+                while (true) {
+                    val nextSeq = lastAppliedRoomSeq + 1L
+                    val nextOp = bufferedRoomEvents.remove(nextSeq) ?: break
+                    lastAppliedRoomSeq = nextSeq
+                    readyToDispatch.add(nextOp)
+                }
+                val hasGap = highestSeenRoomSeq > lastAppliedRoomSeq || bufferedRoomEvents.isNotEmpty()
+                if (hasGap && now - lastGapReqMs >= 450L) {
+                    lastGapReqMs = now
+                    missingFrom = lastAppliedRoomSeq + 1L
+                }
+            }
+        }
+
+        for (op in readyToDispatch) {
+            dispatchDurableOp(op)
+        }
+        if (missingFrom != null && connected) {
+            val t = topics ?: return
+            publishPacket(t.hostInbox, CollabPacket.SyncRangeRequest(localPeerId, clientId, missingFrom!!))
+        }
+    }
+
+    private fun drainBufferedAndRequestGaps() {
+        if (!connected) return
+        val readyToDispatch = ArrayList<CollabPacket>()
+        var missingFrom: Long? = null
+        val now = System.currentTimeMillis()
+        synchronized(syncLock) {
+            while (true) {
+                val nextSeq = lastAppliedRoomSeq + 1L
+                val nextOp = bufferedRoomEvents.remove(nextSeq) ?: break
+                lastAppliedRoomSeq = nextSeq
+                readyToDispatch.add(nextOp)
+            }
+            val hasGap = highestSeenRoomSeq > lastAppliedRoomSeq || bufferedRoomEvents.isNotEmpty()
+            if (hasGap && now - lastGapReqMs >= 500L) {
+                lastGapReqMs = now
+                missingFrom = lastAppliedRoomSeq + 1L
+            }
+        }
+        for (op in readyToDispatch) {
+            dispatchDurableOp(op)
+        }
+        if (missingFrom != null && connected) {
+            val t = topics ?: return
+            publishPacket(t.hostInbox, CollabPacket.SyncRangeRequest(localPeerId, clientId, missingFrom!!))
+        }
+    }
+
+    private fun handleSeqPulse(latestRoomSeq: Long) {
+        var missingFrom: Long? = null
+        val now = System.currentTimeMillis()
+        synchronized(syncLock) {
+            if (!connected) return
+            if (latestRoomSeq > highestSeenRoomSeq) {
+                highestSeenRoomSeq = latestRoomSeq
+            }
+            if (highestSeenRoomSeq > lastAppliedRoomSeq && now - lastGapReqMs >= 450L) {
+                lastGapReqMs = now
+                missingFrom = lastAppliedRoomSeq + 1L
+            }
+        }
+        if (missingFrom != null && connected) {
+            val t = topics ?: return
+            publishPacket(t.hostInbox, CollabPacket.SyncRangeRequest(localPeerId, clientId, missingFrom!!))
+        }
+    }
+
+    private fun handleSnapshotResync(packet: CollabPacket.DocumentSyncPacket) {
+        if (!connected) return
+        synchronized(syncLock) {
+            if (packet.latestRoomSeq > lastAppliedRoomSeq) {
+                lastAppliedRoomSeq = packet.latestRoomSeq
+                if (highestSeenRoomSeq < lastAppliedRoomSeq) {
+                    highestSeenRoomSeq = lastAppliedRoomSeq
+                }
+                bufferedRoomEvents.keys.removeIf { it <= lastAppliedRoomSeq }
+            }
+        }
+        onRemoteDocumentSync(packet.peerId, packet.document)
+    }
+
+    private fun retryPendingClientOps() {
+        val t = topics ?: return
+        if (!connected || pendingClientOps.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val pendingSorted = pendingClientOps.values.sortedBy { it.opSeq }
+        for (pending in pendingSorted) {
+            if (!connected) break
+            if (now - pending.lastSentMs >= 650L) {
+                if (pending.attempts >= 30) {
+                    pendingClientOps.remove(pending.opSeq)
+                } else {
+                    pending.attempts += 1
+                    pending.lastSentMs = now
+                    publishPacket(t.hostInbox, pending.packet)
+                }
+            }
+        }
+    }
+
+    private fun dispatchDurableOp(op: CollabPacket) {
+        val peerId = extractPacketPeerId(op)
+        if (peerId == localPeerId) return
+        when (op) {
+            is CollabPacket.StrokeCommittedPacket ->
+                onRemoteStrokeCommitted(op.peerId, op.frameIndex, op.layerId, op.stroke)
+            is CollabPacket.UndoStrokePacket ->
+                onRemoteUndoStroke(op.peerId, op.frameIndex, op.layerId, op.strokeId)
+            is CollabPacket.DocumentSyncPacket ->
+                onRemoteDocumentSync(op.peerId, op.document)
             else -> Unit
         }
     }

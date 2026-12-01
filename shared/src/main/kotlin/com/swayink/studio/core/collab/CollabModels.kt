@@ -111,7 +111,8 @@ sealed interface CollabPacket {
         val roomName: String,
         val maxParticipants: Int,
         val peers: List<CollabPeer>,
-        val document: ProjectDocument
+        val document: ProjectDocument,
+        val initialRoomSeq: Long = 0L
     ) : CollabPacket
 
     @Serializable
@@ -168,7 +169,51 @@ sealed interface CollabPacket {
     @SerialName("document_sync")
     data class DocumentSyncPacket(
         val peerId: String,
-        val document: ProjectDocument
+        val document: ProjectDocument,
+        val latestRoomSeq: Long = 0L
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("client_op")
+    data class ClientOpPacket(
+        val peerId: String,
+        val opSeq: Long,
+        val inner: CollabPacket
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("client_op_ack")
+    data class ClientOpAckPacket(
+        val peerId: String,
+        val opSeq: Long
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("room_event")
+    data class RoomEventPacket(
+        val roomSeq: Long,
+        val inner: CollabPacket
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("room_event_batch")
+    data class RoomEventBatchPacket(
+        val events: List<RoomEventPacket>,
+        val latestRoomSeq: Long
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("sync_range_req")
+    data class SyncRangeRequest(
+        val peerId: String,
+        val clientId: String,
+        val fromRoomSeq: Long
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("room_seq_pulse")
+    data class RoomSeqPulse(
+        val latestRoomSeq: Long
     ) : CollabPacket
 
     @Serializable
@@ -190,16 +235,30 @@ sealed interface CollabPacket {
     data class PeerLeavePacket(val peerId: String) : CollabPacket
 }
 
-internal fun stampBlankPeerId(packet: CollabPacket, fallbackPeerId: String): CollabPacket {
+internal fun stampBlankPeerId(
+    packet: CollabPacket,
+    fallbackPeerId: String,
+    overwrite: Boolean = false
+): CollabPacket {
     if (fallbackPeerId.isBlank()) return packet
     return when (packet) {
-        is CollabPacket.CursorUpdate -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
-        is CollabPacket.LiveStrokePacket -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
-        is CollabPacket.StrokeCommittedPacket -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
-        is CollabPacket.UndoStrokePacket -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
-        is CollabPacket.DocumentSyncPacket -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.CursorUpdate -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.LiveStrokePacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.StrokeCommittedPacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.UndoStrokePacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.DocumentSyncPacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
         else -> packet
     }
+}
+
+internal fun extractPacketPeerId(packet: CollabPacket): String? = when (packet) {
+    is CollabPacket.CursorUpdate -> packet.peerId
+    is CollabPacket.LiveStrokePacket -> packet.peerId
+    is CollabPacket.StrokeCommittedPacket -> packet.peerId
+    is CollabPacket.UndoStrokePacket -> packet.peerId
+    is CollabPacket.DocumentSyncPacket -> packet.peerId
+    is CollabPacket.ClientOpPacket -> packet.peerId
+    else -> null
 }
 
 data class CollabSessionSnapshot(

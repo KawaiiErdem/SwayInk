@@ -1910,7 +1910,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val activeLayerId = _uiState.value.document.activeLayer()?.id ?: return
         if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY && isDrawing && stroke != null) {
             val now = System.currentTimeMillis()
-            if (now - lastRelayCursorSentMs >= 110L) {
+            if (now - lastRelayCursorSentMs >= 160L) {
                 lastRelayCursorSentMs = now
                 sendCollabPacket(
                     CollabPacket.CursorUpdate(
@@ -1922,7 +1922,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             }
-            if (now - lastRelayLiveStrokeSentMs >= 90L) {
+            if (now - lastRelayLiveStrokeSentMs >= 130L) {
                 lastRelayLiveStrokeSentMs = now
                 sendCollabPacket(
                     CollabPacket.LiveStrokePacket(
@@ -1933,6 +1933,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             }
+            return
+        }
+        if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY && !isDrawing && stroke == null) {
+            sendCollabPacket(
+                CollabPacket.LiveStrokePacket(
+                    peerId = collab.localPeerId,
+                    layerId = activeLayerId,
+                    stroke = null,
+                    isFinished = true
+                )
+            )
             return
         }
         sendCollabPacket(

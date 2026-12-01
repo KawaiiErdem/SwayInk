@@ -685,7 +685,9 @@ class DesktopStudioController {
         scheduleAutosave()
         if (_collabState.value.isActive) {
             val localId = _collabState.value.localPeerId
-            sendLiveStroke(committedLayerId, null, isFinished = true, force = true)
+            if (_collabState.value.connectionMode != CollabConnectionMode.INTERNET_RELAY) {
+                sendLiveStroke(committedLayerId, null, isFinished = true, force = true)
+            }
             broadcastPacket(CollabPacket.StrokeCommittedPacket(localId, committedFrameIdx, committedLayerId, emitted))
         }
     }
@@ -1421,7 +1423,7 @@ class DesktopStudioController {
         val collab = _collabState.value
         if (!collab.isActive) return
         val now = System.currentTimeMillis()
-        val minInterval = if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY) 110L else 55L
+        val minInterval = if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY) 160L else 55L
         if (now - lastCursorSentMs < minInterval) return
         lastCursorSentMs = now
         val peerId = collab.localPeerId
@@ -1440,7 +1442,7 @@ class DesktopStudioController {
         val collab = _collabState.value
         if (!collab.isActive) return
         val now = System.currentTimeMillis()
-        val minInterval = if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY) 90L else 40L
+        val minInterval = if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY) 130L else 40L
         if (!force && !isFinished && now - lastLiveStrokeSentMs < minInterval) return
         lastLiveStrokeSentMs = now
         val peerId = collab.localPeerId

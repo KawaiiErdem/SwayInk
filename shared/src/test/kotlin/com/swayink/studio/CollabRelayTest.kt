@@ -57,6 +57,10 @@ private class LoopbackMqttBroker {
     private val clients = CopyOnWriteArrayList<BrokerClient>()
     private val subscriptions = ConcurrentHashMap<String, CopyOnWriteArrayList<Subscriber>>()
     private val outPacketId = AtomicInteger(1)
+    private val publishCounter = AtomicInteger(0)
+
+    @Volatile
+    var dropEveryNthPublish: Int = 0
 
     @Volatile
     private var running = true
@@ -138,7 +142,10 @@ private class LoopbackMqttBroker {
                                 }
                             }
                             val payload = body.copyOfRange(offset, body.size)
-                            broadcast(topic, payload, qos)
+                            val n = dropEveryNthPublish
+                            if (n <= 0 || publishCounter.incrementAndGet() % n != 0) {
+                                broadcast(topic, payload, qos)
+                            }
                         }
 
                         4 -> Unit // PUBACK
@@ -271,8 +278,12 @@ class CollabRelayTest {
     fun encryptionRoomCodesAndChunkReassemblyWorkCleanly() {
         val parsedBare = RelayDirectory.parseRoomCode("ab34cd")
         assertTrue(parsedBare != null)
-        assertEquals("E-AB34CD", parsedBare!!.second)
-        assertEquals("broker.emqx.io", parsedBare.first.host)
+        assertEquals("H-AB34CD", parsedBare!!.second)
+        assertEquals("broker.hivemq.com", parsedBare.first.host)
+
+        val parsedEmqx = RelayDirectory.parseRoomCode("e-ab34cd")
+        assertEquals("E-AB34CD", parsedEmqx?.second)
+        assertEquals("broker.emqx.io", parsedEmqx?.first?.host)
 
         val parsedHive = RelayDirectory.parseRoomCode("h-9x7k2p")
         assertEquals("H-9X7K2P", parsedHive?.second)
@@ -601,6 +612,126 @@ class CollabRelayTest {
             assertTrue(bobLiveEvents.isNotEmpty())
         } finally {
             retryClient?.disconnect()
+            alice?.disconnect()
+            bob?.disconnect()
+            host.stop()
+            delay(120L)
+            scope.cancel()
+            broker.stop()
+        }
+    }
+
+    @Test
+    fun lossyBrokerDroppingPublishesStillDeliversEveryStrokeInOrder() = runBlocking {
+        val broker = LoopbackMqttBroker()
+        broker.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val testEndpoint = RelayEndpoint('H', "127.0.0.1", broker.port, useTls = false)
+
+        val baseLayer = DrawingLayer(name = "Base")
+        val initialDoc = ProjectDocument(
+            id = "lossy-relay-doc",
+            name = "Lossy Broker Test",
+            frames = listOf(AnimationFrame(layers = listOf(baseLayer))),
+            activeLayerId = baseLayer.id
+        )
+
+        val hostCommitted = CopyOnWriteArrayList<String>()
+        val aliceCommitted = CopyOnWriteArrayList<String>()
+        val bobCommitted = CopyOnWriteArrayList<String>()
+
+        val host = CollabRelayHost(
+            scope = scope,
+            roomName = initialDoc.name,
+            hostDisplayName = "Host",
+            initialMaxParticipants = 4,
+            pin = "",
+            endpoints = listOf(testEndpoint),
+            documentProvider = { initialDoc },
+            onPeersChanged = { _, _ -> },
+            onRemoteCursor = { _ -> },
+            onRemoteLiveStroke = { _, _, _, _ -> },
+            onRemoteStrokeCommitted = { _, _, _, stroke ->
+                hostCommitted.add(stroke.id)
+            },
+            onRemoteUndoStroke = { _, _, _, _ -> },
+            onRemoteDocumentSync = { _, _ -> }
+        )
+
+        var alice: CollabRelayClient? = null
+        var bob: CollabRelayClient? = null
+        try {
+            val code = host.start()
+            assertTrue(code != null && code.startsWith("H-"))
+            val roomCode = code!!
+
+            alice = CollabRelayClient(
+                scope = scope,
+                rawRoomCode = roomCode,
+                displayName = "Alice",
+                customEndpoint = testEndpoint,
+                onPeersChanged = { _, _ -> },
+                onRemoteCursor = { _ -> },
+                onRemoteLiveStroke = { _, _, _, _ -> },
+                onRemoteStrokeCommitted = { _, _, _, stroke ->
+                    aliceCommitted.add(stroke.id)
+                },
+                onRemoteUndoStroke = { _, _, _, _ -> },
+                onRemoteDocumentSync = { _, _ -> },
+                onDisconnected = { _ -> }
+            )
+            assertTrue(alice.connect() is CollabConnectOutcome.Accepted)
+
+            bob = CollabRelayClient(
+                scope = scope,
+                rawRoomCode = roomCode,
+                displayName = "Bob",
+                customEndpoint = testEndpoint,
+                onPeersChanged = { _, _ -> },
+                onRemoteCursor = { _ -> },
+                onRemoteLiveStroke = { _, _, _, _ -> },
+                onRemoteStrokeCommitted = { _, _, _, stroke ->
+                    bobCommitted.add(stroke.id)
+                },
+                onRemoteUndoStroke = { _, _, _, _ -> },
+                onRemoteDocumentSync = { _, _ -> },
+                onDisconnected = { _ -> }
+            )
+            assertTrue(bob.connect() is CollabConnectOutcome.Accepted)
+
+            // Simulate public MQTT broker silently dropping every 3rd publish AFTER PUBACK
+            broker.dropEveryNthPublish = 3
+
+            fun mkStroke(id: String, yOffset: Float): Stroke = Stroke(
+                id = id,
+                brushType = BrushType.WIGGLE_INK,
+                colorArgb = 0xFF1A1A1D.toInt(),
+                points = listOf(StrokePoint(10f, yOffset, 0.7f), StrokePoint(90f, yOffset + 15f, 0.8f))
+            )
+
+            for (i in 1..12) {
+                val hs = mkStroke("H-$i", i * 20f)
+                val asStroke = mkStroke("A-$i", 300f + i * 20f)
+                host.broadcastFromHost(CollabPacket.CursorUpdate("", 10f + i * 10f, 50f, true, 14f))
+                host.broadcastFromHost(CollabPacket.LiveStrokePacket("", baseLayer.id, hs, false))
+                alice.send(CollabPacket.CursorUpdate("", 20f + i * 10f, 90f, true, 14f))
+                alice.send(CollabPacket.LiveStrokePacket("", baseLayer.id, asStroke, false))
+                delay(20L)
+                host.broadcastFromHost(CollabPacket.StrokeCommittedPacket("", 0, baseLayer.id, hs))
+                alice.send(CollabPacket.StrokeCommittedPacket("", 0, baseLayer.id, asStroke))
+            }
+
+            withTimeout(8000) {
+                while (hostCommitted.size < 12 || aliceCommitted.size < 12 || bobCommitted.size < 24) {
+                    delay(50L)
+                }
+            }
+
+            assertEquals((1..12).map { "A-$it" }, hostCommitted)
+            assertEquals((1..12).map { "H-$it" }, aliceCommitted)
+            assertEquals(24, bobCommitted.toSet().size)
+            assertEquals(24, bobCommitted.size)
+        } finally {
             alice?.disconnect()
             bob?.disconnect()
             host.stop()
