@@ -31,6 +31,43 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
+val windowsNativeLibs by configurations.creating {
+    isCanBeResolved = true
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
+dependencies {
+    windowsNativeLibs(compose.desktop.windows_x64)
+    windowsNativeLibs("org.jetbrains.skiko:skiko-awt-runtime-windows-x64:0.8.18")
+}
+
+tasks.register<Jar>("packageWindowsUberJar") {
+    group = "compose desktop"
+    description = "Packages a Windows x64 runnable UberJAR including Skiko Windows natives"
+    dependsOn(tasks.named("jar"))
+    archiveFileName.set("SwayInk-windows-x64-1.2.0.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("compose/jars"))
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes["Main-Class"] = "com.swayink.studio.desktop.MainKt"
+    }
+    from(zipTree(tasks.named<Jar>("jar").flatMap { it.archiveFile }))
+    from({
+        val baseDeps = configurations.runtimeClasspath.get()
+            .filterNot { it.name.contains("skiko-awt-runtime-linux") || it.name.contains("desktop-jvm-linux") }
+        (baseDeps + windowsNativeLibs.resolve()).map { if (it.isDirectory) it else zipTree(it) }
+    })
+    exclude(
+        "META-INF/*.SF",
+        "META-INF/*.DSA",
+        "META-INF/*.RSA",
+        "META-INF/MANIFEST.MF",
+        "META-INF/versions/*/module-info.class",
+        "module-info.class"
+    )
+}
+
 compose.desktop {
     application {
         mainClass = "com.swayink.studio.desktop.MainKt"
