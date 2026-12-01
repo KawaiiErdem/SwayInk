@@ -124,7 +124,7 @@ object CollabRelayCrypto {
 object CollabPayloadFramer {
     private const val TAG_SINGLE: Byte = 0x01
     private const val TAG_CHUNK: Byte = 0x02
-    private val nextMessageId = AtomicInteger(1)
+    private val nextMessageId = AtomicInteger(SecureRandom().nextInt())
 
     fun frame(raw: ByteArray, maxChunkBytes: Int = 24_000): List<ByteArray> {
         require(maxChunkBytes >= 1024) { "Chunk size must be at least 1024 bytes" }
@@ -163,6 +163,7 @@ class CollabChunkAssembler {
     }
 
     private val pending = ConcurrentHashMap<Int, PendingAssembly>()
+    private val completedMsgIds = HashMap<Int, Long>()
     private val lock = Any()
 
     fun feed(frame: ByteArray): ByteArray? {
@@ -182,6 +183,16 @@ class CollabChunkAssembler {
 
                 synchronized(lock) {
                     val now = System.currentTimeMillis()
+                    if (completedMsgIds.size > 64) {
+                        val completedIt = completedMsgIds.entries.iterator()
+                        while (completedIt.hasNext()) {
+                            if (now - completedIt.next().value > 15_000L) completedIt.remove()
+                        }
+                    }
+                    val completedAt = completedMsgIds[msgId]
+                    if (completedAt != null && now - completedAt <= 15_000L) {
+                        return null
+                    }
                     if (pending.size > 32) {
                         val it = pending.entries.iterator()
                         while (it.hasNext()) {
@@ -196,6 +207,7 @@ class CollabChunkAssembler {
                     }
                     if (entry.receivedCount < entry.total) return null
                     pending.remove(msgId)
+                    completedMsgIds[msgId] = now
 
                     val totalBytes = entry.parts.sumOf { it?.size ?: 0 }
                     val assembled = ByteArray(totalBytes)

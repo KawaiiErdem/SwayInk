@@ -58,6 +58,7 @@ data class DesktopSceneRenderOptions(
 class DesktopSceneRenderer(
     private val imageCache: DesktopImageCache? = null
 ) {
+    private val renderLock = Any()
     private val strokeRenderer = DesktopBrushStrokeRenderer()
     private val bgPaint = Paint().apply { mode = PaintMode.FILL }
     private val checkerPaint = Paint().apply { mode = PaintMode.FILL }
@@ -74,7 +75,7 @@ class DesktopSceneRenderer(
         document: ProjectDocument,
         timeSec: Float,
         options: DesktopSceneRenderOptions = DesktopSceneRenderOptions()
-    ) {
+    ) = synchronized(renderLock) {
         val width = document.canvasWidth.toFloat()
         val height = document.canvasHeight.toFloat()
 
@@ -129,7 +130,11 @@ class DesktopSceneRenderer(
             }
         }
 
-        val activeFrame = document.frames.getOrNull(frameIndex) ?: return
+        val activeFrame = document.frames.getOrNull(frameIndex) ?: return@synchronized
+        val fallbackLiveLayerId = activeFrame.layers
+            .lastOrNull { it.visible && it.opacity > 0.001f }
+            ?.id
+        val existingLayerIds = activeFrame.layers.mapTo(HashSet(activeFrame.layers.size)) { it.id }
         for (layer in activeFrame.layers) {
             if (!layer.visible || layer.opacity <= 0.001f) continue
             drawLayer(
@@ -137,7 +142,9 @@ class DesktopSceneRenderer(
                 layer = layer,
                 document = document,
                 timeSec = timeSec,
-                options = options
+                options = options,
+                fallbackLiveLayerId = fallbackLiveLayerId,
+                existingLayerIds = existingLayerIds
             )
         }
     }
@@ -149,7 +156,7 @@ class DesktopSceneRenderer(
         targetWidth: Int = document.canvasWidth,
         targetHeight: Int = document.canvasHeight,
         showCheckerboard: Boolean = false
-    ): Surface {
+    ): Surface = synchronized(renderLock) {
         val safeW = targetWidth.coerceAtLeast(1)
         val safeH = targetHeight.coerceAtLeast(1)
         val surface = Surface.makeRasterN32Premul(safeW, safeH)
@@ -170,10 +177,10 @@ class DesktopSceneRenderer(
             )
         )
         canvas.restore()
-        return surface
+        surface
     }
 
-    fun renderThumbnailPngBytes(document: ProjectDocument, maxDimension: Int = 480): ByteArray {
+    fun renderThumbnailPngBytes(document: ProjectDocument, maxDimension: Int = 480): ByteArray = synchronized(renderLock) {
         val aspect = document.canvasWidth.toFloat() / document.canvasHeight.toFloat().coerceAtLeast(1f)
         val targetW: Int
         val targetH: Int
@@ -194,7 +201,7 @@ class DesktopSceneRenderer(
         )
         try {
             val snapshot = surface.makeImageSnapshot()
-            return try {
+            try {
                 val data = snapshot.encodeToData(EncodedImageFormat.PNG)
                 data?.bytes ?: ByteArray(0)
             } finally {
@@ -230,7 +237,7 @@ class DesktopSceneRenderer(
         }
     }
 
-    fun sampleCanvasPixel(document: ProjectDocument, canvasX: Float, canvasY: Float, timeSec: Float): Int {
+    fun sampleCanvasPixel(document: ProjectDocument, canvasX: Float, canvasY: Float, timeSec: Float): Int = synchronized(renderLock) {
         val surface = renderFrameToSurface(
             document = document,
             frameIndex = document.activeFrameIndex,
@@ -247,15 +254,19 @@ class DesktopSceneRenderer(
             bmp.allocPixels(info)
             try {
                 surface.readPixels(bmp, px, py)
-                val bytes = bmp.readPixels(info, 4, 0, 0) ?: return 0xFF1A1A1D.toInt()
-                val r = bytes[0].toInt() and 0xFF
-                val g = bytes[1].toInt() and 0xFF
-                val b = bytes[2].toInt() and 0xFF
-                val a = bytes[3].toInt() and 0xFF
-                return if (a < 12) {
-                    if (document.transparentBackground) 0xFF1A1A1D.toInt() else (document.backgroundColor or 0xFF000000.toInt())
+                val bytes = bmp.readPixels(info, 4, 0, 0)
+                if (bytes == null) {
+                    0xFF1A1A1D.toInt()
                 } else {
-                    (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    val r = bytes[0].toInt() and 0xFF
+                    val g = bytes[1].toInt() and 0xFF
+                    val b = bytes[2].toInt() and 0xFF
+                    val a = bytes[3].toInt() and 0xFF
+                    if (a < 12) {
+                        if (document.transparentBackground) 0xFF1A1A1D.toInt() else (document.backgroundColor or 0xFF000000.toInt())
+                    } else {
+                        (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
                 }
             } finally {
                 bmp.close()
@@ -270,7 +281,7 @@ class DesktopSceneRenderer(
         config: ExportConfig,
         currentTimeSec: Float,
         onProgress: (Float) -> Unit = {}
-    ): ByteArray {
+    ): ByteArray = synchronized(renderLock) {
         val (outW, outH) = resolveExportDimensions(document.canvasWidth, document.canvasHeight, config)
         val exportDoc = if (config.format == ExportFormat.JPG || !config.includeTransparency) {
             document.copy(
@@ -281,7 +292,7 @@ class DesktopSceneRenderer(
             document
         }
 
-        return when (config.format) {
+        when (config.format) {
             ExportFormat.PNG, ExportFormat.JPG -> {
                 onProgress(0.3f)
                 val surface = renderFrameToSurface(
@@ -347,12 +358,22 @@ class DesktopSceneRenderer(
         }
     }
 
+    private fun isRemoteStrokeForLayer(
+        remoteLayerId: String,
+        currentLayerId: String,
+        fallbackLiveLayerId: String?,
+        existingLayerIds: Set<String>
+    ): Boolean = remoteLayerId == currentLayerId ||
+        (remoteLayerId !in existingLayerIds && currentLayerId == fallbackLiveLayerId)
+
     private fun drawLayer(
         canvas: Canvas,
         layer: DrawingLayer,
         document: ProjectDocument,
         timeSec: Float,
-        options: DesktopSceneRenderOptions
+        options: DesktopSceneRenderOptions,
+        fallbackLiveLayerId: String?,
+        existingLayerIds: Set<String>
     ) {
         val width = document.canvasWidth.toFloat()
         val height = document.canvasHeight.toFloat()
@@ -368,7 +389,9 @@ class DesktopSceneRenderer(
             layer.blendMode != LayerBlendMode.NORMAL ||
             layer.strokes.any { it.isEraser } ||
             (options.liveStroke != null && options.liveStrokeLayerId == layer.id && options.liveStroke.isEraser) ||
-            options.remoteLiveStrokes.any { it.first == layer.id && it.second.isEraser }
+            options.remoteLiveStrokes.any {
+                it.second.isEraser && isRemoteStrokeForLayer(it.first, layer.id, fallbackLiveLayerId, existingLayerIds)
+            }
 
         val saveId = if (needsOffscreenLayer) {
             val a = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
@@ -435,7 +458,7 @@ class DesktopSceneRenderer(
             }
 
             for ((remoteLayerId, remoteStroke) in options.remoteLiveStrokes) {
-                if (remoteLayerId == layer.id) {
+                if (isRemoteStrokeForLayer(remoteLayerId, layer.id, fallbackLiveLayerId, existingLayerIds)) {
                     strokeRenderer.drawStroke(
                         canvas = canvas,
                         stroke = remoteStroke,

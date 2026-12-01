@@ -16,6 +16,7 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -27,7 +28,7 @@ internal data class MqttWill(
 
 /**
  * Lightweight, pure-Kotlin MQTT 3.1.1 client supporting TCP & TLS with SNI,
- * Last Will and Testament (LWT), keepalive PINGREQ/PINGRESP, subscribe, and QoS 0 publish.
+ * Last Will and Testament (LWT), keepalive PINGREQ/PINGRESP, subscribe, QoS 0, and QoS 1 with PUBACK retry.
  */
 internal class SimpleMqttClient(
     private val scope: CoroutineScope,
@@ -37,8 +38,15 @@ internal class SimpleMqttClient(
     private val onMessage: (topic: String, payload: ByteArray) -> Unit,
     private val onDisconnected: (String) -> Unit
 ) {
+    private class PendingQos1(
+        val dupPacket: ByteArray,
+        @Volatile var lastSentMs: Long,
+        @Volatile var attempts: Int = 1
+    )
+
     private val packetIdGen = AtomicInteger(1)
     private val random = SecureRandom()
+    private val pendingQos1 = ConcurrentHashMap<Int, PendingQos1>()
 
     @Volatile
     private var socket: Socket? = null
@@ -49,7 +57,10 @@ internal class SimpleMqttClient(
     private var outbound: Channel<ByteArray>? = null
     private var writerJob: Job? = null
     private var pingJob: Job? = null
+    private var qosRetryJob: Job? = null
     private var readerJob: Job? = null
+
+    private fun nextPacketId(): Int = ((packetIdGen.getAndIncrement() - 1) and 0x7FFF) + 1
 
     suspend fun connectAndSubscribe(
         topics: List<String>,
@@ -89,7 +100,7 @@ internal class SimpleMqttClient(
 
             // Subscribe before going into async reader loop
             if (topics.isNotEmpty()) {
-                val subId = packetIdGen.getAndIncrement() and 0xFFFF
+                val subId = nextPacketId()
                 sendSubscribe(output, subId, topics)
                 val deadline = System.currentTimeMillis() + connectTimeoutMs
                 var subAcked = false
@@ -97,7 +108,7 @@ internal class SimpleMqttClient(
                     val pkt = readRawPacket(input) ?: break
                     when (pkt.type) {
                         9 -> subAcked = true // SUBACK
-                        3 -> dispatchPublish(pkt.header, pkt.body)
+                        3 -> dispatchPublish(pkt.header, pkt.body, directOutput = output)
                     }
                 }
                 if (!subAcked) {
@@ -134,13 +145,38 @@ internal class SimpleMqttClient(
                 }
             }
 
+            qosRetryJob = scope.launch(Dispatchers.IO) {
+                try {
+                    while (isActive && connected) {
+                        delay(1000L)
+                        if (!connected) break
+                        val now = System.currentTimeMillis()
+                        val it = pendingQos1.entries.iterator()
+                        while (it.hasNext()) {
+                            val (_, pending) = it.next()
+                            if (now - pending.lastSentMs >= 1200L) {
+                                if (pending.attempts >= 5) {
+                                    it.remove()
+                                } else {
+                                    pending.attempts += 1
+                                    pending.lastSentMs = now
+                                    channel.trySend(pending.dupPacket)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
             readerJob = scope.launch(Dispatchers.IO) {
                 var reason = ""
                 try {
                     while (connected && isActive) {
                         val pkt = readRawPacket(input) ?: break
-                        if (pkt.type == 3) {
-                            dispatchPublish(pkt.header, pkt.body)
+                        when (pkt.type) {
+                            3 -> dispatchPublish(pkt.header, pkt.body)
+                            4 -> handlePubAck(pkt.body)
                         }
                     }
                 } catch (t: Throwable) {
@@ -149,6 +185,8 @@ internal class SimpleMqttClient(
                     val wasConnected = connected
                     connected = false
                     pingJob?.cancel()
+                    qosRetryJob?.cancel()
+                    pendingQos1.clear()
                     writerJob?.cancel()
                     channel.close()
                     runCatching { activeSock.close() }
@@ -168,21 +206,38 @@ internal class SimpleMqttClient(
         }
     }
 
-    fun publish(topic: String, payload: ByteArray): Boolean {
+    fun publish(topic: String, payload: ByteArray, qos: Int = 0): Boolean {
         if (!connected) return false
         val topicBytes = topic.toByteArray(Charsets.UTF_8)
-        val body = ByteArrayOutputStream(2 + topicBytes.size + payload.size)
+        val safeQos = if (qos == 1) 1 else 0
+        val pid = if (safeQos == 1) nextPacketId() else 0
+        val body = ByteArrayOutputStream(2 + topicBytes.size + (if (safeQos == 1) 2 else 0) + payload.size)
         body.write((topicBytes.size ushr 8) and 0xFF)
         body.write(topicBytes.size and 0xFF)
         body.write(topicBytes)
+        if (safeQos == 1) {
+            body.write((pid ushr 8) and 0xFF)
+            body.write(pid and 0xFF)
+        }
         body.write(payload)
         val bodyBytes = body.toByteArray()
 
         val packet = ByteArrayOutputStream(5 + bodyBytes.size)
-        packet.write(0x30) // PUBLISH QoS 0
+        packet.write(if (safeQos == 1) 0x32 else 0x30)
         encodeRemainingLength(packet, bodyBytes.size)
         packet.write(bodyBytes)
-        return outbound?.trySend(packet.toByteArray())?.isSuccess == true
+        val wireBytes = packet.toByteArray()
+
+        if (safeQos == 1) {
+            val dupBytes = wireBytes.copyOf()
+            dupBytes[0] = 0x3A
+            pendingQos1[pid] = PendingQos1(dupBytes, System.currentTimeMillis())
+        }
+        val sent = outbound?.trySend(wireBytes)?.isSuccess == true
+        if (!sent && safeQos == 1) {
+            pendingQos1.remove(pid)
+        }
+        return sent
     }
 
     fun disconnect() {
@@ -194,6 +249,9 @@ internal class SimpleMqttClient(
         socket = null
         pingJob?.cancel()
         pingJob = null
+        qosRetryJob?.cancel()
+        qosRetryJob = null
+        pendingQos1.clear()
         readerJob?.cancel()
         readerJob = null
         if (wasConnected && ch != null) {
@@ -254,7 +312,7 @@ internal class SimpleMqttClient(
         body.write(packetId and 0xFF)
         for (t in topics) {
             writeMqttString(body, t)
-            body.write(0x00) // QoS 0
+            body.write(0x01) // QoS 1
         }
         val bodyBytes = body.toByteArray()
         val packet = ByteArrayOutputStream(5 + bodyBytes.size)
@@ -265,19 +323,44 @@ internal class SimpleMqttClient(
         output.flush()
     }
 
-    private fun dispatchPublish(header: Int, body: ByteArray) {
+    private fun handlePubAck(body: ByteArray) {
+        if (body.size < 2) return
+        val ackId = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
+        pendingQos1.remove(ackId)
+    }
+
+    private fun dispatchPublish(header: Int, body: ByteArray, directOutput: OutputStream? = null) {
         if (body.size < 2) return
         val topicLen = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
         var offset = 2 + topicLen
         if (offset > body.size) return
         val topic = String(body, 2, topicLen, Charsets.UTF_8)
         val qos = (header ushr 1) and 0x03
+        var packetId = 0
         if (qos > 0) {
+            if (offset + 2 > body.size) return
+            packetId = ((body[offset].toInt() and 0xFF) shl 8) or (body[offset + 1].toInt() and 0xFF)
             offset += 2
-            if (offset > body.size) return
+        }
+        if (qos == 1 && packetId > 0) {
+            val pubAck = byteArrayOf(
+                0x40,
+                0x02,
+                ((packetId ushr 8) and 0xFF).toByte(),
+                (packetId and 0xFF).toByte()
+            )
+            val ch = outbound
+            if (ch != null) {
+                ch.trySend(pubAck)
+            } else if (directOutput != null) {
+                runCatching {
+                    directOutput.write(pubAck)
+                    directOutput.flush()
+                }
+            }
         }
         val payload = body.copyOfRange(offset, body.size)
-        onMessage(topic, payload)
+        runCatching { onMessage(topic, payload) }
     }
 
     private class RawPacket(val header: Int, val body: ByteArray) {

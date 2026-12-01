@@ -194,6 +194,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private val localCollabStrokeStack = ArrayDeque<CollabUndoEntry>()
+    private val committedStrokeIds = LinkedHashSet<String>()
+    private val maxTrackedCommittedIds = 512
+    private val documentLock = Any()
+    private val autosaveLock = Any()
+
+    @Volatile
+    private var lastRelayCursorSentMs: Long = 0L
+
+    @Volatile
+    private var lastRelayLiveStrokeSentMs: Long = 0L
+
     private var collabHost: CollabRoomHost? = null
     private var collabClient: CollabRoomClient? = null
     private var collabRelayHost: CollabRelayHost? = null
@@ -223,8 +234,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun loadProject(projectId: String) {
         if (lastLoadedProjectId == projectId && _uiState.value.isLoaded) return
         lastLoadedProjectId = projectId
-        undoStack.clear()
-        redoStack.clear()
+        clearHistoryAndCollabTracking()
         viewModelScope.launch {
             val settings = settingsRepo.load()
             val doc = projectRepo.loadProject(projectId) ?: ProjectDocument(id = projectId)
@@ -302,6 +312,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return (0.299 * r + 0.587 * g + 0.114 * b) < 110.0
     }
 
+    private fun recordCommittedStrokeIdLocked(strokeId: String) {
+        if (strokeId.isBlank()) return
+        committedStrokeIds.remove(strokeId)
+        committedStrokeIds.add(strokeId)
+        if (committedStrokeIds.size > maxTrackedCommittedIds) {
+            val it = committedStrokeIds.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+    }
+
+    private fun isRecentlyCommittedStroke(strokeId: String): Boolean =
+        synchronized(documentLock) { strokeId in committedStrokeIds }
+
+    private fun clearHistoryAndCollabTracking() {
+        synchronized(documentLock) {
+            undoStack.clear()
+            redoStack.clear()
+            localCollabStrokeStack.clear()
+            committedStrokeIds.clear()
+        }
+    }
+
     private fun pushUndoSnapshot(prevDoc: ProjectDocument) {
         if (undoStack.size >= maxUndoDepth) {
             undoStack.removeFirst()
@@ -315,20 +350,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         broadcastCollabDoc: Boolean = true,
         mutator: (ProjectDocument) -> ProjectDocument
     ) {
-        val current = _uiState.value.document
-        val updated = mutator(current)
-        if (updated === current || updated == current) return
-        if (recordUndo) {
-            pushUndoSnapshot(current)
+        var changed = false
+        synchronized(documentLock) {
+            _uiState.update { state ->
+                val current = state.document
+                val updated = mutator(current)
+                if (updated === current || updated == current) return@update state
+                val isCollab = state.collabState.isActive
+                if (recordUndo && !isCollab) {
+                    pushUndoSnapshot(current)
+                }
+                changed = true
+                state.copy(
+                    document = updated,
+                    canUndo = if (isCollab) localCollabStrokeStack.isNotEmpty() else undoStack.isNotEmpty(),
+                    canRedo = if (isCollab) false else redoStack.isNotEmpty(),
+                    autosaveState = AutosaveState.DIRTY
+                )
+            }
         }
-        _uiState.update {
-            it.copy(
-                document = updated,
-                canUndo = undoStack.isNotEmpty() || (it.collabState.isActive && localCollabStrokeStack.isNotEmpty()),
-                canRedo = redoStack.isNotEmpty(),
-                autosaveState = AutosaveState.DIRTY
-            )
-        }
+        if (!changed) return
         scheduleAutosave()
         if (broadcastCollabDoc && _uiState.value.collabState.isActive) {
             scheduleDocumentSyncBroadcast(immediate = recordUndo)
@@ -336,10 +377,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun scheduleAutosave() {
-        autosaveJob?.cancel()
-        autosaveJob = viewModelScope.launch {
-            delay(800L)
-            persistNow()
+        synchronized(autosaveLock) {
+            autosaveJob?.cancel()
+            autosaveJob = viewModelScope.launch {
+                delay(800L)
+                persistNow()
+            }
         }
     }
 
@@ -378,7 +421,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun flushSaveImmediate(onComplete: (() -> Unit)? = null) {
-        autosaveJob?.cancel()
+        synchronized(autosaveLock) {
+            autosaveJob?.cancel()
+            autosaveJob = null
+        }
         settingsSaveJob?.cancel()
         if (!_uiState.value.isLoaded) {
             onComplete?.invoke()
@@ -415,25 +461,50 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // --- Drawing & Undo / Redo ---
 
     fun commitStroke(stroke: Stroke) {
-        val doc = _uiState.value.document
-        val frameIndex = doc.activeFrameIndex
-        val targetLayerId = doc.activeLayer()?.id
-        applyDocumentChange(recordUndo = true, broadcastCollabDoc = false) { d ->
-            updateActiveLayer(d) { layer ->
-                layer.copy(strokes = layer.strokes + stroke)
+        var committedFrameIdx = 0
+        var committedLayerId: String? = null
+        var didCommit = false
+        synchronized(documentLock) {
+            _uiState.update { state ->
+                val d = state.document
+                val isCollab = state.collabState.isActive
+                val safeFrameIdx = d.activeFrameIndex.coerceIn(0, (d.frames.size - 1).coerceAtLeast(0))
+                val frame = d.frames.getOrNull(safeFrameIdx) ?: return@update state
+                val destLayer = d.activeLayer() ?: frame.layers.lastOrNull() ?: return@update state
+                if (destLayer.locked) return@update state
+                val nextDoc = updateLayerById(d, destLayer.id) { layer ->
+                    layer.copy(strokes = layer.strokes + stroke)
+                }
+                if (nextDoc == d) return@update state
+                if (!isCollab) {
+                    pushUndoSnapshot(d)
+                } else {
+                    if (localCollabStrokeStack.size >= maxUndoDepth) {
+                        localCollabStrokeStack.removeFirst()
+                    }
+                    localCollabStrokeStack.addLast(CollabUndoEntry(safeFrameIdx, destLayer.id, stroke.id))
+                }
+                recordCommittedStrokeIdLocked(stroke.id)
+                committedFrameIdx = safeFrameIdx
+                committedLayerId = destLayer.id
+                didCommit = true
+                state.copy(
+                    document = nextDoc,
+                    canUndo = if (isCollab) localCollabStrokeStack.isNotEmpty() else undoStack.isNotEmpty(),
+                    canRedo = if (isCollab) false else redoStack.isNotEmpty(),
+                    autosaveState = AutosaveState.DIRTY
+                )
             }
         }
+        if (!didCommit) return
+        scheduleAutosave()
         val collab = _uiState.value.collabState
+        val targetLayerId = committedLayerId
         if (collab.isActive && targetLayerId != null) {
-            if (localCollabStrokeStack.size >= maxUndoDepth) {
-                localCollabStrokeStack.removeFirst()
-            }
-            localCollabStrokeStack.addLast(CollabUndoEntry(frameIndex, targetLayerId, stroke.id))
-            _uiState.update { it.copy(canUndo = true) }
             sendCollabPacket(
                 CollabPacket.StrokeCommittedPacket(
                     peerId = collab.localPeerId,
-                    frameIndex = frameIndex,
+                    frameIndex = committedFrameIdx,
                     layerId = targetLayerId,
                     stroke = stroke
                 )
@@ -443,8 +514,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun undo() {
         val collab = _uiState.value.collabState
-        if (collab.isActive && localCollabStrokeStack.isNotEmpty()) {
-            val entry = localCollabStrokeStack.removeLast()
+        if (collab.isActive) {
+            val entry = synchronized(documentLock) {
+                localCollabStrokeStack.removeLastOrNull()
+            } ?: return
             applyDocumentChange(recordUndo = false, broadcastCollabDoc = false) { doc ->
                 val newFrames = doc.frames.mapIndexed { idx, frame ->
                     if (idx == entry.frameIndex) {
@@ -467,39 +540,47 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     strokeId = entry.strokeId
                 )
             )
+            _uiState.update { it.copy(canUndo = synchronized(documentLock) { localCollabStrokeStack.isNotEmpty() }) }
             return
         }
 
-        val prev = undoStack.removeLastOrNull() ?: return
-        redoStack.addLast(_uiState.value.document)
-        _uiState.update {
-            it.copy(
-                document = prev,
-                canUndo = undoStack.isNotEmpty() || (it.collabState.isActive && localCollabStrokeStack.isNotEmpty()),
-                canRedo = redoStack.isNotEmpty(),
-                autosaveState = AutosaveState.DIRTY
-            )
+        var didUndo = false
+        synchronized(documentLock) {
+            _uiState.update { state ->
+                val prev = undoStack.removeLastOrNull() ?: return@update state
+                redoStack.addLast(state.document)
+                didUndo = true
+                state.copy(
+                    document = prev,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    autosaveState = AutosaveState.DIRTY
+                )
+            }
         }
-        scheduleAutosave()
-        if (collab.isActive) {
-            scheduleDocumentSyncBroadcast(immediate = true)
+        if (didUndo) {
+            scheduleAutosave()
         }
     }
 
     fun redo() {
-        val next = redoStack.removeLastOrNull() ?: return
-        undoStack.addLast(_uiState.value.document)
-        _uiState.update {
-            it.copy(
-                document = next,
-                canUndo = undoStack.isNotEmpty() || (it.collabState.isActive && localCollabStrokeStack.isNotEmpty()),
-                canRedo = redoStack.isNotEmpty(),
-                autosaveState = AutosaveState.DIRTY
-            )
+        if (_uiState.value.collabState.isActive) return
+        var didRedo = false
+        synchronized(documentLock) {
+            _uiState.update { state ->
+                val next = redoStack.removeLastOrNull() ?: return@update state
+                undoStack.addLast(state.document)
+                didRedo = true
+                state.copy(
+                    document = next,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    autosaveState = AutosaveState.DIRTY
+                )
+            }
         }
-        scheduleAutosave()
-        if (_uiState.value.collabState.isActive) {
-            scheduleDocumentSyncBroadcast(immediate = true)
+        if (didRedo) {
+            scheduleAutosave()
         }
     }
 
@@ -1436,9 +1517,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val actualPort = host.start()
             collabHost = host
             lanDiscovery.stop()
+            clearHistoryAndCollabTracking()
             val addrs = NetworkAddressHelper.findLocalIpv4Addresses()
             _uiState.update { state ->
                 state.copy(
+                    canUndo = false,
+                    canRedo = false,
                     collabState = state.collabState.copy(
                         role = CollabRole.HOST,
                         connectionMode = CollabConnectionMode.LOCAL_LAN,
@@ -1524,8 +1608,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val code = relayHost.start()
             if (code != null) {
                 lanDiscovery.stop()
+                clearHistoryAndCollabTracking()
                 _uiState.update { state ->
                     state.copy(
+                        canUndo = false,
+                        canRedo = false,
                         collabState = state.collabState.copy(
                             role = CollabRole.HOST,
                             connectionMode = CollabConnectionMode.INTERNET_RELAY,
@@ -1612,11 +1699,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             when (val outcome = relayClient.connect()) {
                 is CollabConnectOutcome.Accepted -> {
                     lanDiscovery.stop()
+                    clearHistoryAndCollabTracking()
                     val accepted = outcome.payload
                     val syncedDoc = accepted.document.copy(id = _uiState.value.document.id)
                     _uiState.update { state ->
                         state.copy(
                             document = syncedDoc,
+                            canUndo = false,
+                            canRedo = false,
                             collabState = state.collabState.copy(
                                 role = CollabRole.GUEST,
                                 connectionMode = CollabConnectionMode.INTERNET_RELAY,
@@ -1722,11 +1812,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             when (val outcome = client.connect()) {
                 is CollabConnectOutcome.Accepted -> {
                     lanDiscovery.stop()
+                    clearHistoryAndCollabTracking()
                     val accepted = outcome.payload
                     val syncedDoc = accepted.document.copy(id = _uiState.value.document.id)
                     _uiState.update { state ->
                         state.copy(
                             document = syncedDoc,
+                            canUndo = false,
+                            canRedo = false,
                             collabState = state.collabState.copy(
                                 role = CollabRole.GUEST,
                                 connectionMode = CollabConnectionMode.LOCAL_LAN,
@@ -1792,11 +1885,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun resetCollabClientState() {
-        localCollabStrokeStack.clear()
+        clearHistoryAndCollabTracking()
         remoteCursorMap.clear()
         remoteLiveStrokeMap.clear()
         _uiState.update { state ->
             state.copy(
+                canUndo = false,
+                canRedo = false,
                 collabState = CollabSessionSnapshot(
                     discoveredRooms = state.collabState.discoveredRooms
                 )
@@ -1813,6 +1908,33 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val collab = _uiState.value.collabState
         if (!collab.isActive) return
         val activeLayerId = _uiState.value.document.activeLayer()?.id ?: return
+        if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY && isDrawing && stroke != null) {
+            val now = System.currentTimeMillis()
+            if (now - lastRelayCursorSentMs >= 110L) {
+                lastRelayCursorSentMs = now
+                sendCollabPacket(
+                    CollabPacket.CursorUpdate(
+                        peerId = collab.localPeerId,
+                        canvasX = canvasX,
+                        canvasY = canvasY,
+                        isDrawing = true,
+                        brushSize = stroke.baseSize
+                    )
+                )
+            }
+            if (now - lastRelayLiveStrokeSentMs >= 90L) {
+                lastRelayLiveStrokeSentMs = now
+                sendCollabPacket(
+                    CollabPacket.LiveStrokePacket(
+                        peerId = collab.localPeerId,
+                        layerId = activeLayerId,
+                        stroke = stroke,
+                        isFinished = false
+                    )
+                )
+            }
+            return
+        }
         sendCollabPacket(
             CollabPacket.CursorUpdate(
                 peerId = collab.localPeerId,
@@ -1893,6 +2015,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (isFinished || stroke == null) {
             remoteLiveStrokeMap.remove(peerId)
         } else {
+            if (isRecentlyCommittedStroke(stroke.id)) return
             remoteLiveStrokeMap[peerId] = layerId to stroke
         }
         _uiState.update { state ->
@@ -1910,34 +2033,57 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         peerId: String,
         stroke: Stroke
     ) {
-        remoteLiveStrokeMap.remove(peerId)
-        _uiState.update { state ->
-            val doc = state.document
-            val safeFrameIdx = frameIndex.coerceIn(0, (doc.frames.size - 1).coerceAtLeast(0))
-            val newFrames = doc.frames.mapIndexed { idx, frame ->
-                if (idx != safeFrameIdx) {
-                    frame
-                } else {
-                    val hasTarget = frame.layers.any { it.id == layerId }
-                    val destLayerId = if (hasTarget) layerId else frame.layers.lastOrNull()?.id
-                    frame.copy(
-                        layers = frame.layers.map { layer ->
-                            if (layer.id == destLayerId && layer.strokes.none { it.id == stroke.id }) {
-                                layer.copy(strokes = layer.strokes + stroke)
-                            } else {
-                                layer
-                            }
-                        }
-                    )
+        var didRemoveLive = false
+        if (peerId.isNotBlank()) {
+            val currentLive = remoteLiveStrokeMap[peerId]
+            if (currentLive != null && currentLive.second.id == stroke.id) {
+                if (remoteLiveStrokeMap.remove(peerId, currentLive)) {
+                    didRemoveLive = true
                 }
             }
-            state.copy(
-                document = doc.copy(frames = newFrames),
-                autosaveState = AutosaveState.DIRTY,
-                collabState = state.collabState.copy(
-                    remoteLiveStrokes = remoteLiveStrokeMap.values.toList()
+        } else {
+            val it = remoteLiveStrokeMap.entries.iterator()
+            while (it.hasNext()) {
+                if (it.next().value.second.id == stroke.id) {
+                    it.remove()
+                    didRemoveLive = true
+                }
+            }
+        }
+        synchronized(documentLock) {
+            recordCommittedStrokeIdLocked(stroke.id)
+            _uiState.update { state ->
+                val doc = state.document
+                val safeFrameIdx = frameIndex.coerceIn(0, (doc.frames.size - 1).coerceAtLeast(0))
+                val newFrames = doc.frames.mapIndexed { idx, frame ->
+                    if (idx != safeFrameIdx) {
+                        frame
+                    } else {
+                        val hasTarget = frame.layers.any { it.id == layerId }
+                        val destLayerId = if (hasTarget) layerId else frame.layers.lastOrNull()?.id
+                        frame.copy(
+                            layers = frame.layers.map { layer ->
+                                if (layer.id == destLayerId && layer.strokes.none { it.id == stroke.id }) {
+                                    layer.copy(strokes = layer.strokes + stroke)
+                                } else {
+                                    layer
+                                }
+                            }
+                        )
+                    }
+                }
+                state.copy(
+                    document = doc.copy(frames = newFrames),
+                    autosaveState = AutosaveState.DIRTY,
+                    collabState = if (didRemoveLive) {
+                        state.collabState.copy(
+                            remoteLiveStrokes = remoteLiveStrokeMap.values.toList()
+                        )
+                    } else {
+                        state.collabState
+                    }
                 )
-            )
+            }
         }
         if (_uiState.value.collabState.role == CollabRole.HOST) {
             scheduleAutosave()
@@ -1945,27 +2091,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun onCollabRemoteUndoStroke(frameIndex: Int, layerId: String, strokeId: String) {
-        _uiState.update { state ->
-            val doc = state.document
-            val newFrames = doc.frames.mapIndexed { idx, frame ->
-                if (idx != frameIndex) {
-                    frame
-                } else {
-                    frame.copy(
-                        layers = frame.layers.map { layer ->
-                            if (layer.id == layerId) {
-                                layer.copy(strokes = layer.strokes.filterNot { it.id == strokeId })
-                            } else {
-                                layer
+        synchronized(documentLock) {
+            _uiState.update { state ->
+                val doc = state.document
+                val newFrames = doc.frames.mapIndexed { idx, frame ->
+                    if (idx != frameIndex) {
+                        frame
+                    } else {
+                        frame.copy(
+                            layers = frame.layers.map { layer ->
+                                if (layer.id == layerId) {
+                                    layer.copy(strokes = layer.strokes.filterNot { it.id == strokeId })
+                                } else {
+                                    layer
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
+                state.copy(
+                    document = doc.copy(frames = newFrames),
+                    autosaveState = AutosaveState.DIRTY
+                )
             }
-            state.copy(
-                document = doc.copy(frames = newFrames),
-                autosaveState = AutosaveState.DIRTY
-            )
         }
         if (_uiState.value.collabState.role == CollabRole.HOST) {
             scheduleAutosave()
@@ -1973,24 +2121,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun onCollabRemoteDocumentSync(remoteDoc: ProjectDocument) {
-        _uiState.update { state ->
-            val local = state.document
-            val targetLayerExists = remoteDoc.frames
-                .getOrNull(local.activeFrameIndex.coerceIn(0, (remoteDoc.frames.size - 1).coerceAtLeast(0)))
-                ?.layers?.any { it.id == local.activeLayerId } == true
-            val mergedDoc = remoteDoc.copy(
-                id = local.id,
-                activeFrameIndex = local.activeFrameIndex.coerceIn(0, (remoteDoc.frames.size - 1).coerceAtLeast(0)),
-                activeLayerId = if (targetLayerExists) {
-                    local.activeLayerId
-                } else {
-                    remoteDoc.frames.firstOrNull()?.layers?.lastOrNull()?.id ?: remoteDoc.activeLayerId
-                }
-            )
-            state.copy(
-                document = mergedDoc,
-                autosaveState = AutosaveState.DIRTY
-            )
+        synchronized(documentLock) {
+            _uiState.update { state ->
+                val local = state.document
+                val targetLayerExists = remoteDoc.frames
+                    .getOrNull(local.activeFrameIndex.coerceIn(0, (remoteDoc.frames.size - 1).coerceAtLeast(0)))
+                    ?.layers?.any { it.id == local.activeLayerId } == true
+                val mergedDoc = remoteDoc.copy(
+                    id = local.id,
+                    activeFrameIndex = local.activeFrameIndex.coerceIn(0, (remoteDoc.frames.size - 1).coerceAtLeast(0)),
+                    activeLayerId = if (targetLayerExists) {
+                        local.activeLayerId
+                    } else {
+                        remoteDoc.frames.firstOrNull()?.layers?.lastOrNull()?.id ?: remoteDoc.activeLayerId
+                    }
+                )
+                state.copy(
+                    document = mergedDoc,
+                    autosaveState = AutosaveState.DIRTY
+                )
+            }
         }
         if (_uiState.value.collabState.role == CollabRole.HOST) {
             scheduleAutosave()

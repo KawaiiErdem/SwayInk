@@ -190,6 +190,18 @@ sealed interface CollabPacket {
     data class PeerLeavePacket(val peerId: String) : CollabPacket
 }
 
+internal fun stampBlankPeerId(packet: CollabPacket, fallbackPeerId: String): CollabPacket {
+    if (fallbackPeerId.isBlank()) return packet
+    return when (packet) {
+        is CollabPacket.CursorUpdate -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.LiveStrokePacket -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.StrokeCommittedPacket -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.UndoStrokePacket -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.DocumentSyncPacket -> if (packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        else -> packet
+    }
+}
+
 data class CollabSessionSnapshot(
     val role: CollabRole = CollabRole.OFFLINE,
     val connectionMode: CollabConnectionMode = CollabConnectionMode.INTERNET_RELAY,

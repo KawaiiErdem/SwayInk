@@ -31,6 +31,7 @@ class CanvasSceneRenderer(
     private val imageCache: ProjectImageCache? = null
 ) {
 
+    private val renderLock = Any()
     private val strokeRenderer = BrushStrokeRenderer()
     private val bgPaint = Paint()
     private val checkerPaint = Paint()
@@ -46,7 +47,7 @@ class CanvasSceneRenderer(
         document: ProjectDocument,
         timeSec: Float,
         options: SceneRenderOptions = SceneRenderOptions()
-    ) {
+    ) = synchronized(renderLock) {
         val width = document.canvasWidth.toFloat()
         val height = document.canvasHeight.toFloat()
 
@@ -103,7 +104,11 @@ class CanvasSceneRenderer(
         }
 
         // 4. Active frame layers bottom-to-top
-        val activeFrame = document.frames.getOrNull(frameIndex) ?: return
+        val activeFrame = document.frames.getOrNull(frameIndex) ?: return@synchronized
+        val fallbackLiveLayerId = activeFrame.layers
+            .lastOrNull { it.visible && it.opacity > 0.001f }
+            ?.id
+        val existingLayerIds = activeFrame.layers.mapTo(HashSet(activeFrame.layers.size)) { it.id }
         for (layer in activeFrame.layers) {
             if (!layer.visible || layer.opacity <= 0.001f) continue
             drawLayer(
@@ -111,7 +116,9 @@ class CanvasSceneRenderer(
                 layer = layer,
                 document = document,
                 timeSec = timeSec,
-                options = options
+                options = options,
+                fallbackLiveLayerId = fallbackLiveLayerId,
+                existingLayerIds = existingLayerIds
             )
         }
     }
@@ -125,7 +132,7 @@ class CanvasSceneRenderer(
         showCheckerboard: Boolean = false,
         maxStrokeOrder: Long? = null,
         partialStrokeReveal: Float = 1f
-    ): Bitmap {
+    ): Bitmap = synchronized(renderLock) {
         val safeW = targetWidth.coerceAtLeast(1)
         val safeH = targetHeight.coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
@@ -149,10 +156,10 @@ class CanvasSceneRenderer(
             )
         )
         canvas.restore()
-        return bitmap
+        bitmap
     }
 
-    fun renderThumbnail(document: ProjectDocument, maxDimension: Int = 512): Bitmap {
+    fun renderThumbnail(document: ProjectDocument, maxDimension: Int = 512): Bitmap = synchronized(renderLock) {
         val aspect = document.canvasWidth.toFloat() / document.canvasHeight.toFloat().coerceAtLeast(1f)
         val targetW: Int
         val targetH: Int
@@ -163,7 +170,7 @@ class CanvasSceneRenderer(
             targetH = maxDimension
             targetW = (maxDimension * aspect).roundToInt().coerceAtLeast(1)
         }
-        return renderFrameToBitmap(
+        renderFrameToBitmap(
             document = document,
             frameIndex = document.activeFrameIndex,
             timeSec = 0f,
@@ -173,12 +180,22 @@ class CanvasSceneRenderer(
         )
     }
 
+    private fun isRemoteStrokeForLayer(
+        remoteLayerId: String,
+        currentLayerId: String,
+        fallbackLiveLayerId: String?,
+        existingLayerIds: Set<String>
+    ): Boolean = remoteLayerId == currentLayerId ||
+        (remoteLayerId !in existingLayerIds && currentLayerId == fallbackLiveLayerId)
+
     private fun drawLayer(
         canvas: Canvas,
         layer: DrawingLayer,
         document: ProjectDocument,
         timeSec: Float,
-        options: SceneRenderOptions
+        options: SceneRenderOptions,
+        fallbackLiveLayerId: String?,
+        existingLayerIds: Set<String>
     ) {
         val width = document.canvasWidth.toFloat()
         val height = document.canvasHeight.toFloat()
@@ -194,7 +211,9 @@ class CanvasSceneRenderer(
             layer.blendMode != LayerBlendMode.NORMAL ||
             layer.strokes.any { it.isEraser } ||
             (options.liveStroke != null && options.liveStrokeLayerId == layer.id && options.liveStroke.isEraser) ||
-            options.remoteLiveStrokes.any { it.first == layer.id && it.second.isEraser }
+            options.remoteLiveStrokes.any {
+                it.second.isEraser && isRemoteStrokeForLayer(it.first, layer.id, fallbackLiveLayerId, existingLayerIds)
+            }
 
         val saveId = if (needsOffscreenLayer) {
             layerComposePaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
@@ -261,7 +280,7 @@ class CanvasSceneRenderer(
             }
 
             for ((remoteLayerId, remoteStroke) in options.remoteLiveStrokes) {
-                if (remoteLayerId == layer.id) {
+                if (isRemoteStrokeForLayer(remoteLayerId, layer.id, fallbackLiveLayerId, existingLayerIds)) {
                     strokeRenderer.drawStroke(
                         canvas = canvas,
                         stroke = remoteStroke,

@@ -147,7 +147,7 @@ class CollabRoomHost(
 
     fun broadcastFromHost(packet: CollabPacket) {
         if (!running) return
-        broadcastToGuests(packet, excludePeerId = null)
+        broadcastToGuests(stampBlankPeerId(packet, hostPeerId), excludePeerId = null)
     }
 
     fun stop() {

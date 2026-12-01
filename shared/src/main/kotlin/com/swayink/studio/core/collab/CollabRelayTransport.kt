@@ -21,6 +21,14 @@ private class RelayTopics(val roomCode: String) {
     fun joinReply(clientId: String) = "swayink/v1/$hash/join/$clientId"
 }
 
+private fun isReliablePacket(packet: CollabPacket): Boolean = when (packet) {
+    is CollabPacket.CursorUpdate,
+    is CollabPacket.LiveStrokePacket,
+    is CollabPacket.PingPacket,
+    is CollabPacket.PongPacket -> false
+    else -> true
+}
+
 class CollabRelayHost(
     private val scope: CoroutineScope,
     val roomName: String,
@@ -146,7 +154,7 @@ class CollabRelayHost(
     fun broadcastFromHost(packet: CollabPacket) {
         if (!running) return
         val t = topics ?: return
-        publishPacket(t.roomBroadcast, packet)
+        publishPacket(t.roomBroadcast, stampBlankPeerId(packet, hostPeerId))
     }
 
     fun stop() {
@@ -235,32 +243,39 @@ class CollabRelayHost(
         val docSnapshot: ProjectDocument
         synchronized(joinLock) {
             cap = maxLimit.get()
-            if (!running || peersMap.size >= cap) {
+            if (!running) {
                 publishPacket(replyTopic, CollabPacket.JoinRejected(CollabRejectReason.ROOM_FULL))
                 return
             }
             val existingPeerId = if (req.clientId.isNotBlank()) clientIdToPeerId[req.clientId] else null
-            if (existingPeerId != null) {
-                peersMap.remove(existingPeerId)
-                guests.remove(existingPeerId)
+            val existingGuest = existingPeerId?.let { guests[it] }
+            if (existingGuest != null) {
+                existingGuest.lastSeenMs = System.currentTimeMillis()
+                assignedPeer = existingGuest.peer
+                peerSnapshot = currentPeers()
+                docSnapshot = documentProvider()
+            } else {
+                if (peersMap.size >= cap) {
+                    publishPacket(replyTopic, CollabPacket.JoinRejected(CollabRejectReason.ROOM_FULL))
+                    return
+                }
+                val peerId = "p_${newStudioId()}"
+                val colorIdx = colorSlotCounter.getAndIncrement() % COLLAB_PEER_COLORS.size
+                val cleanName = req.displayName.trim().ifBlank { "Guest ${peersMap.size}" }.take(24)
+                assignedPeer = CollabPeer(
+                    peerId = peerId,
+                    displayName = cleanName,
+                    colorArgb = COLLAB_PEER_COLORS[colorIdx],
+                    isHost = false
+                )
+                peersMap[peerId] = assignedPeer
+                guests[peerId] = GuestRecord(assignedPeer, req.clientId)
+                if (req.clientId.isNotBlank()) {
+                    clientIdToPeerId[req.clientId] = peerId
+                }
+                peerSnapshot = currentPeers()
+                docSnapshot = documentProvider()
             }
-
-            val peerId = "p_${newStudioId()}"
-            val colorIdx = colorSlotCounter.getAndIncrement() % COLLAB_PEER_COLORS.size
-            val cleanName = req.displayName.trim().ifBlank { "Guest ${peersMap.size}" }.take(24)
-            assignedPeer = CollabPeer(
-                peerId = peerId,
-                displayName = cleanName,
-                colorArgb = COLLAB_PEER_COLORS[colorIdx],
-                isHost = false
-            )
-            peersMap[peerId] = assignedPeer
-            guests[peerId] = GuestRecord(assignedPeer, req.clientId)
-            if (req.clientId.isNotBlank()) {
-                clientIdToPeerId[req.clientId] = peerId
-            }
-            peerSnapshot = currentPeers()
-            docSnapshot = documentProvider()
         }
 
         publishPacket(
@@ -360,10 +375,11 @@ class CollabRelayHost(
     private fun publishPacket(topic: String, packet: CollabPacket) {
         val client = mqtt ?: return
         val code = activeRoomCode.ifEmpty { return }
+        val qos = if (isReliablePacket(packet)) 1 else 0
         val encrypted = CollabRelayCrypto.encryptPacket(code, packet)
         val frames = CollabPayloadFramer.frame(encrypted)
         for (frame in frames) {
-            client.publish(topic, frame)
+            client.publish(topic, frame, qos = qos)
         }
     }
 }
@@ -382,7 +398,7 @@ class CollabRelayClient(
     private val onRemoteDocumentSync: (peerId: String, document: ProjectDocument) -> Unit,
     private val onDisconnected: (String) -> Unit
 ) {
-    private val clientId = newStudioId().replace("-", "").take(12)
+    internal val clientId = newStudioId().replace("-", "").take(12)
     private val assembler = CollabChunkAssembler()
 
     @Volatile
@@ -625,10 +641,11 @@ class CollabRelayClient(
     private fun publishPacket(topic: String, packet: CollabPacket) {
         val client = mqtt ?: return
         val code = normalizedCode.ifEmpty { return }
+        val qos = if (isReliablePacket(packet)) 1 else 0
         val encrypted = CollabRelayCrypto.encryptPacket(code, packet)
         val frames = CollabPayloadFramer.frame(encrypted)
         for (frame in frames) {
-            client.publish(topic, frame)
+            client.publish(topic, frame, qos = qos)
         }
     }
 }

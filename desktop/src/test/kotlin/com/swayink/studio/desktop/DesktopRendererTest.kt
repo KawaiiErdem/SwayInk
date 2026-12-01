@@ -14,9 +14,13 @@ import com.swayink.studio.core.engine.StrokePoint
 import com.swayink.studio.export.ExportConfig
 import com.swayink.studio.export.ExportFormat
 import kotlinx.coroutines.runBlocking
+import org.jetbrains.skia.Surface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
 
 class DesktopRendererTest {
@@ -125,5 +129,90 @@ class DesktopRendererTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun concurrentRenderingAndThumbnailGenerationIsThreadSafe() {
+        val brushes = listOf(
+            BrushType.WIGGLE_INK,
+            BrushType.INK_GPEN,
+            BrushType.CHISEL_MARKER,
+            BrushType.ELECTRIC_NEON,
+            BrushType.WATERCOLOR
+        )
+        val strokes = brushes.mapIndexed { sIdx, brush ->
+            val pts = (0 until 80).map { pIdx ->
+                StrokePoint(
+                    x = 30f + pIdx * 5f,
+                    y = 60f + sIdx * 65f + (pIdx % 7) * 2.5f,
+                    pressure = 0.35f + (pIdx % 10) * 0.06f
+                )
+            }
+            Stroke(
+                seed = 700 + sIdx,
+                brushType = brush,
+                colorArgb = 0xFF1A1A1D.toInt(),
+                baseSize = 14f,
+                points = pts
+            )
+        }
+        val layer = DrawingLayer(name = "Concurrent Layer", strokes = strokes)
+        val doc = ProjectDocument(
+            id = "concurrent-render-test",
+            name = "Concurrent Test",
+            canvasWidth = 640,
+            canvasHeight = 480,
+            frames = listOf(AnimationFrame(layers = listOf(layer))),
+            activeLayerId = layer.id
+        )
+
+        val sharedRenderer = DesktopSceneRenderer()
+        val firstFailure = AtomicReference<Throwable?>(null)
+
+        val uiThreads = (0 until 2).map { threadIdx ->
+            thread(name = "render-ui-$threadIdx") {
+                runCatching {
+                    val surface = Surface.makeRasterN32Premul(doc.canvasWidth, doc.canvasHeight)
+                    try {
+                        for (iter in 0 until 25) {
+                            sharedRenderer.renderScene(
+                                canvas = surface.canvas,
+                                document = doc,
+                                timeSec = (iter % 10) * 0.1f,
+                                options = DesktopSceneRenderOptions(
+                                    showDraftingGrid = iter % 2 == 0,
+                                    liveStroke = strokes[iter % strokes.size],
+                                    liveStrokeLayerId = layer.id
+                                )
+                            )
+                        }
+                    } finally {
+                        surface.close()
+                    }
+                }.onFailure { err ->
+                    firstFailure.compareAndSet(null, err)
+                }
+            }
+        }
+
+        val thumbThreads = (0 until 2).map { threadIdx ->
+            thread(name = "render-thumb-$threadIdx") {
+                runCatching {
+                    for (iter in 0 until 25) {
+                        val png = sharedRenderer.renderThumbnailPngBytes(doc, maxDimension = 320)
+                        assertTrue("Thumbnail PNG too small", png.size > 120)
+                        assertEquals(0x89.toByte(), png[0])
+                        assertEquals('P'.code.toByte(), png[1])
+                        assertEquals('N'.code.toByte(), png[2])
+                        assertEquals('G'.code.toByte(), png[3])
+                    }
+                }.onFailure { err ->
+                    firstFailure.compareAndSet(null, err)
+                }
+            }
+        }
+
+        (uiThreads + thumbThreads).forEach { it.join() }
+        assertNull("Concurrent render failure: ${firstFailure.get()}", firstFailure.get())
     }
 }

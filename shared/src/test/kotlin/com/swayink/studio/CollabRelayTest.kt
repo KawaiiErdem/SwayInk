@@ -10,6 +10,7 @@ import com.swayink.studio.core.collab.CollabRelayCrypto
 import com.swayink.studio.core.collab.CollabRelayHost
 import com.swayink.studio.core.collab.RelayDirectory
 import com.swayink.studio.core.collab.RelayEndpoint
+import com.swayink.studio.core.collab.SimpleMqttClient
 import com.swayink.studio.core.engine.AnimationFrame
 import com.swayink.studio.core.engine.BrushType
 import com.swayink.studio.core.engine.DrawingLayer
@@ -39,6 +40,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 private class LoopbackMqttBroker {
@@ -49,9 +51,12 @@ private class LoopbackMqttBroker {
         val topics = CopyOnWriteArrayList<String>()
     }
 
+    private class Subscriber(val client: BrokerClient, val qos: Int)
+
     private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     private val clients = CopyOnWriteArrayList<BrokerClient>()
-    private val subscriptions = ConcurrentHashMap<String, CopyOnWriteArrayList<BrokerClient>>()
+    private val subscriptions = ConcurrentHashMap<String, CopyOnWriteArrayList<Subscriber>>()
+    private val outPacketId = AtomicInteger(1)
 
     @Volatile
     private var running = true
@@ -121,10 +126,22 @@ private class LoopbackMqttBroker {
                             val topic = String(body, 2, topicLen, Charsets.UTF_8)
                             var offset = 2 + topicLen
                             val qos = (header ushr 1) and 0x03
-                            if (qos > 0) offset += 2
+                            if (qos > 0) {
+                                val pidHi = body[offset]
+                                val pidLo = body[offset + 1]
+                                offset += 2
+                                if (qos == 1) {
+                                    synchronized(client.out) {
+                                        output.write(byteArrayOf(0x40, 0x02, pidHi, pidLo))
+                                        output.flush()
+                                    }
+                                }
+                            }
                             val payload = body.copyOfRange(offset, body.size)
-                            broadcast(topic, payload)
+                            broadcast(topic, payload, qos)
                         }
+
+                        4 -> Unit // PUBACK
 
                         8 -> { // SUBSCRIBE
                             val pidHi = body[0]
@@ -135,10 +152,14 @@ private class LoopbackMqttBroker {
                                 val tLen = ((body[pos].toInt() and 0xFF) shl 8) or (body[pos + 1].toInt() and 0xFF)
                                 pos += 2
                                 val topic = String(body, pos, tLen, Charsets.UTF_8)
-                                pos += tLen + 1
+                                pos += tLen
+                                val subQos = body[pos].toInt() and 0x03
+                                pos += 1
                                 client.topics.add(topic)
-                                subscriptions.getOrPut(topic) { CopyOnWriteArrayList() }.addIfAbsent(client)
-                                subAcks.add(0x00)
+                                val list = subscriptions.getOrPut(topic) { CopyOnWriteArrayList() }
+                                list.removeIf { it.client === client }
+                                list.add(Subscriber(client, subQos))
+                                subAcks.add(subQos.toByte())
                             }
                             val resp = ByteArray(2 + subAcks.size)
                             resp[0] = pidHi
@@ -169,37 +190,44 @@ private class LoopbackMqttBroker {
             } finally {
                 clients.remove(client)
                 for (t in client.topics) {
-                    subscriptions[t]?.remove(client)
+                    subscriptions[t]?.removeIf { it.client === client }
                 }
                 if (!client.cleanDisconnect && client.willTopic != null && client.willPayload != null) {
-                    broadcast(client.willTopic!!, client.willPayload!!)
+                    broadcast(client.willTopic!!, client.willPayload!!, qos = 0)
                 }
                 runCatching { sock.close() }
             }
         }
     }
 
-    private fun broadcast(topic: String, payload: ByteArray) {
+    private fun broadcast(topic: String, payload: ByteArray, qos: Int) {
         val subs = subscriptions[topic] ?: return
         val topicBytes = topic.toByteArray(Charsets.UTF_8)
-        val body = ByteArrayOutputStream(2 + topicBytes.size + payload.size)
-        body.write((topicBytes.size ushr 8) and 0xFF)
-        body.write(topicBytes.size and 0xFF)
-        body.write(topicBytes)
-        body.write(payload)
-        val bodyBytes = body.toByteArray()
 
-        val pkt = ByteArrayOutputStream(5 + bodyBytes.size)
-        pkt.write(0x30)
-        writeRemLen(pkt, bodyBytes.size)
-        pkt.write(bodyBytes)
-        val raw = pkt.toByteArray()
+        for (sub in subs) {
+            val outQos = minOf(qos, sub.qos)
+            val body = ByteArrayOutputStream(2 + topicBytes.size + (if (outQos == 1) 2 else 0) + payload.size)
+            body.write((topicBytes.size ushr 8) and 0xFF)
+            body.write(topicBytes.size and 0xFF)
+            body.write(topicBytes)
+            if (outQos == 1) {
+                val pid = ((outPacketId.getAndIncrement() - 1) and 0x7FFF) + 1
+                body.write((pid ushr 8) and 0xFF)
+                body.write(pid and 0xFF)
+            }
+            body.write(payload)
+            val bodyBytes = body.toByteArray()
 
-        for (c in subs) {
+            val pkt = ByteArrayOutputStream(5 + bodyBytes.size)
+            pkt.write(if (outQos == 1) 0x32 else 0x30)
+            writeRemLen(pkt, bodyBytes.size)
+            pkt.write(bodyBytes)
+            val raw = pkt.toByteArray()
+
             runCatching {
-                synchronized(c.out) {
-                    c.out.write(raw)
-                    c.out.flush()
+                synchronized(sub.client.out) {
+                    sub.client.out.write(raw)
+                    sub.client.out.flush()
                 }
             }
         }
@@ -390,6 +418,191 @@ class CollabRelayTest {
             assertEquals(4, host.currentPeers().size)
         } finally {
             clients.forEach { it.disconnect() }
+            host.stop()
+            delay(120L)
+            scope.cancel()
+            broker.stop()
+        }
+    }
+
+    @Test
+    fun multiStrokeBidirectionalPersistenceAndJoinRetryPreserveAllStrokes() = runBlocking {
+        val broker = LoopbackMqttBroker()
+        broker.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val testEndpoint = RelayEndpoint('E', "127.0.0.1", broker.port, useTls = false)
+
+        val baseLayer = DrawingLayer(name = "Base")
+        val initialDoc = ProjectDocument(
+            id = "multi-stroke-doc",
+            name = "CoDraw Persistence",
+            frames = listOf(AnimationFrame(layers = listOf(baseLayer))),
+            activeLayerId = baseLayer.id
+        )
+
+        val hostCommitted = CopyOnWriteArrayList<Pair<String, Stroke>>()
+        val aliceCommitted = CopyOnWriteArrayList<Pair<String, Stroke>>()
+        val bobCommitted = CopyOnWriteArrayList<Pair<String, Stroke>>()
+        val bobLiveEvents = CopyOnWriteArrayList<Triple<String, String?, Boolean>>()
+
+        val host = CollabRelayHost(
+            scope = scope,
+            roomName = initialDoc.name,
+            hostDisplayName = "DesktopHost",
+            initialMaxParticipants = 3,
+            pin = "",
+            endpoints = listOf(testEndpoint),
+            documentProvider = { initialDoc },
+            onPeersChanged = { _, _ -> },
+            onRemoteCursor = { _ -> },
+            onRemoteLiveStroke = { _, _, _, _ -> },
+            onRemoteStrokeCommitted = { peerId, _, _, stroke ->
+                if (hostCommitted.none { it.second.id == stroke.id }) {
+                    hostCommitted.add(peerId to stroke)
+                }
+            },
+            onRemoteUndoStroke = { _, _, _, _ -> },
+            onRemoteDocumentSync = { _, _ -> }
+        )
+
+        var alice: CollabRelayClient? = null
+        var bob: CollabRelayClient? = null
+        var retryClient: SimpleMqttClient? = null
+        try {
+            val code = host.start()
+            assertTrue(code != null && code.startsWith("E-"))
+            val roomCode = code!!
+
+            alice = CollabRelayClient(
+                scope = scope,
+                rawRoomCode = roomCode,
+                displayName = "Alice",
+                customEndpoint = testEndpoint,
+                onPeersChanged = { _, _ -> },
+                onRemoteCursor = { _ -> },
+                onRemoteLiveStroke = { _, _, _, _ -> },
+                onRemoteStrokeCommitted = { peerId, _, _, stroke ->
+                    if (aliceCommitted.none { it.second.id == stroke.id }) {
+                        aliceCommitted.add(peerId to stroke)
+                    }
+                },
+                onRemoteUndoStroke = { _, _, _, _ -> },
+                onRemoteDocumentSync = { _, _ -> },
+                onDisconnected = { _ -> }
+            )
+            val aliceJoin = alice.connect() as CollabConnectOutcome.Accepted
+
+            bob = CollabRelayClient(
+                scope = scope,
+                rawRoomCode = roomCode,
+                displayName = "Bob",
+                customEndpoint = testEndpoint,
+                onPeersChanged = { _, _ -> },
+                onRemoteCursor = { _ -> },
+                onRemoteLiveStroke = { peerId, _, stroke, finished ->
+                    bobLiveEvents.add(Triple(peerId, stroke?.id, finished))
+                },
+                onRemoteStrokeCommitted = { peerId, _, _, stroke ->
+                    if (bobCommitted.none { it.second.id == stroke.id }) {
+                        bobCommitted.add(peerId to stroke)
+                    }
+                },
+                onRemoteUndoStroke = { _, _, _, _ -> },
+                onRemoteDocumentSync = { _, _ -> },
+                onDisconnected = { _ -> }
+            )
+            assertTrue(bob.connect() is CollabConnectOutcome.Accepted)
+            assertEquals(3, host.currentPeers().size)
+
+            fun mkStroke(id: String, yOffset: Float): Stroke = Stroke(
+                id = id,
+                brushType = BrushType.WIGGLE_INK,
+                colorArgb = 0xFFE85A34.toInt(),
+                points = listOf(StrokePoint(10f, yOffset, 0.7f), StrokePoint(120f, yOffset + 20f, 0.8f))
+            )
+
+            // 1) Host draws 3 sequential strokes with blank peerId ("") -> Host stamps "host" and all peers persist all 3
+            val hostStrokes = (1..3).map { i -> mkStroke("host-stroke-$i", i * 30f) }
+            for (st in hostStrokes) {
+                host.broadcastFromHost(CollabPacket.LiveStrokePacket("", baseLayer.id, st, isFinished = false))
+                host.broadcastFromHost(CollabPacket.LiveStrokePacket("", baseLayer.id, null, isFinished = true))
+                host.broadcastFromHost(CollabPacket.StrokeCommittedPacket("", 0, baseLayer.id, st))
+            }
+
+            withTimeout(4000) {
+                while (aliceCommitted.size < 3 || bobCommitted.size < 3) {
+                    delay(25L)
+                }
+            }
+            assertEquals(listOf("host-stroke-1", "host-stroke-2", "host-stroke-3"), aliceCommitted.map { it.second.id })
+            assertEquals(listOf("host-stroke-1", "host-stroke-2", "host-stroke-3"), bobCommitted.map { it.second.id })
+            assertTrue(aliceCommitted.all { it.first == "host" })
+            assertTrue(bobCommitted.all { it.first == "host" })
+
+            // 2) Alice draws 3 sequential strokes -> Host & Bob persist all 3
+            val aliceStrokes = (1..3).map { i -> mkStroke("alice-stroke-$i", 200f + i * 30f) }
+            for (st in aliceStrokes) {
+                alice.send(CollabPacket.LiveStrokePacket("", baseLayer.id, st, isFinished = false))
+                alice.send(CollabPacket.LiveStrokePacket("", baseLayer.id, null, isFinished = true))
+                alice.send(CollabPacket.StrokeCommittedPacket("", 0, baseLayer.id, st))
+            }
+
+            withTimeout(4000) {
+                while (hostCommitted.size < 3 || bobCommitted.size < 6) {
+                    delay(25L)
+                }
+            }
+            assertEquals(listOf("alice-stroke-1", "alice-stroke-2", "alice-stroke-3"), hostCommitted.map { it.second.id })
+            assertEquals(
+                listOf("host-stroke-1", "host-stroke-2", "host-stroke-3", "alice-stroke-1", "alice-stroke-2", "alice-stroke-3"),
+                bobCommitted.map { it.second.id }
+            )
+            assertTrue(hostCommitted.all { it.first == aliceJoin.payload.assignedPeerId })
+
+            // 3) Simulate duplicate 2.5s JoinRequest retry with Alice's clientId while room is full (3/3)
+            val topicHash = CollabRelayCrypto.roomTopicHash(roomCode)
+            val retryReply = CompletableDeferred<CollabPacket>()
+            retryClient = SimpleMqttClient(
+                scope = scope,
+                host = testEndpoint.host,
+                port = testEndpoint.port,
+                useTls = false,
+                onMessage = { _, raw ->
+                    val enc = CollabChunkAssembler().feed(raw) ?: return@SimpleMqttClient
+                    val pkt = CollabRelayCrypto.decryptPacket(roomCode, enc) ?: return@SimpleMqttClient
+                    if (!retryReply.isCompleted) retryReply.complete(pkt)
+                },
+                onDisconnected = {}
+            )
+            assertTrue(retryClient.connectAndSubscribe(listOf("swayink/v1/$topicHash/join/${alice.clientId}")))
+            val retryReqBytes = CollabPayloadFramer.frame(
+                CollabRelayCrypto.encryptPacket(
+                    roomCode,
+                    CollabPacket.JoinRequest(displayName = "Alice", pin = "", clientId = alice.clientId)
+                )
+            )
+            retryReqBytes.forEach { retryClient.publish("swayink/v1/$topicHash/to_host", it, qos = 1) }
+
+            val replyPkt = withTimeout(3000) { retryReply.await() }
+            assertTrue("Expected JoinAccepted on retry, got $replyPkt", replyPkt is CollabPacket.JoinAccepted)
+            assertEquals(aliceJoin.payload.assignedPeerId, (replyPkt as CollabPacket.JoinAccepted).assignedPeerId)
+            assertEquals(3, host.currentPeers().size)
+
+            // 4) After retry, Alice's 4th stroke still reaches Host & Bob with the same peerId
+            val afterRetryStroke = mkStroke("alice-stroke-4", 350f)
+            alice.send(CollabPacket.StrokeCommittedPacket("", 0, baseLayer.id, afterRetryStroke))
+            withTimeout(3000) {
+                while (hostCommitted.size < 4 || bobCommitted.size < 7) {
+                    delay(25L)
+                }
+            }
+            assertEquals("alice-stroke-4", hostCommitted.last().second.id)
+            assertEquals("alice-stroke-4", bobCommitted.last().second.id)
+            assertTrue(bobLiveEvents.isNotEmpty())
+        } finally {
+            retryClient?.disconnect()
+            alice?.disconnect()
+            bob?.disconnect()
             host.stop()
             delay(120L)
             scope.cancel()

@@ -144,7 +144,8 @@ class CollabRoomClient(
 
     fun send(packet: CollabPacket) {
         if (!connected) return
-        val encoded = CollabJson.encodeToString<CollabPacket>(packet)
+        val stamped = if (localPeerId.isNotEmpty()) stampBlankPeerId(packet, localPeerId) else packet
+        val encoded = CollabJson.encodeToString<CollabPacket>(stamped)
         outbound?.trySend(encoded)
     }
 

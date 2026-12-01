@@ -112,6 +112,7 @@ fun DesktopEditorScreen(
     val sem = LocalStudioSemanticColors.current
     val s = LocalStrings.current
     val coroutineScope = rememberCoroutineScope()
+    val uiRenderer = remember(controller.imageCache) { DesktopSceneRenderer(controller.imageCache) }
 
     var showRenameDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
@@ -396,6 +397,20 @@ fun DesktopEditorScreen(
                         var activeDraftStroke: Stroke? = null
                         var activeDraftLayerId: String? = null
 
+                        fun finishActiveStroke() {
+                            val draft = activeDraftStroke
+                            val layerId = activeDraftLayerId
+                            isDrawing = false
+                            activeDraftStroke = null
+                            activeDraftLayerId = null
+                            liveStroke = null
+                            liveStrokeLayerId = null
+                            lastPoint = null
+                            if (draft != null && layerId != null) {
+                                controller.commitLocalStroke(draft, layerId)
+                            }
+                        }
+
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -419,6 +434,9 @@ fun DesktopEditorScreen(
 
                                     PointerEventType.Press -> {
                                         hoverScreenPos = pos
+                                        if (isDrawing) {
+                                            finishActiveStroke()
+                                        }
                                         if (latestSpaceHeld || event.buttons.isTertiaryPressed || event.buttons.isSecondaryPressed) {
                                             isPanning = true
                                             lastPanPos = pos
@@ -473,7 +491,9 @@ fun DesktopEditorScreen(
                                             lastPanPos = pos
                                             change.consume()
                                         } else if (isDrawing && activeDraftStroke != null && activeDraftLayerId != null) {
-                                            if (curEditor.isEditingPivot) {
+                                            if (!event.buttons.isPrimaryPressed) {
+                                                finishActiveStroke()
+                                            } else if (curEditor.isEditingPivot) {
                                                 controller.setCustomPivot(cx, cy)
                                             } else {
                                                 val nowMs = System.currentTimeMillis()
@@ -512,17 +532,7 @@ fun DesktopEditorScreen(
                                             isPanning = false
                                         }
                                         if (isDrawing) {
-                                            val draft = activeDraftStroke
-                                            val layerId = activeDraftLayerId
-                                            isDrawing = false
-                                            activeDraftStroke = null
-                                            activeDraftLayerId = null
-                                            liveStroke = null
-                                            liveStrokeLayerId = null
-                                            lastPoint = null
-                                            if (draft != null && layerId != null) {
-                                                controller.commitLocalStroke(draft, layerId)
-                                            }
+                                            finishActiveStroke()
                                             change.consume()
                                         }
                                     }
@@ -544,7 +554,7 @@ fun DesktopEditorScreen(
                         skia.clipRect(
                             SkiaRect.makeWH(doc.canvasWidth.toFloat(), doc.canvasHeight.toFloat())
                         )
-                        controller.renderer.renderScene(
+                        uiRenderer.renderScene(
                             canvas = skia,
                             document = doc,
                             timeSec = renderTimeSec,
