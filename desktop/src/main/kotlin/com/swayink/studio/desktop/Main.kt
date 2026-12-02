@@ -28,6 +28,7 @@ fun main() = application {
     val editorState by controller.editorState.collectAsState()
     val collabState by controller.collabState.collectAsState()
     val exportState by controller.exportState.collectAsState()
+    val updateState by controller.updateState.collectAsState()
 
     var isSpaceHeld by remember { mutableStateOf(false) }
     var isModalDialogOpen by remember { mutableStateOf(false) }
@@ -40,7 +41,7 @@ fun main() = application {
             exitApplication()
         },
         state = windowState,
-        title = "SwayInk Studio 1.2.1",
+        title = "SwayInk Studio $DESKTOP_APP_VERSION",
         onPreviewKeyEvent = { event ->
             val inEditor = controller.editorState.value.document != null
             if (!inEditor) {
@@ -111,6 +112,10 @@ fun main() = application {
                         themePreset = settings.themePreset,
                         darkTheme = settings.darkTheme,
                         language = settings.language,
+                        updateState = updateState,
+                        updateRepoSlug = settings.updateRepoSlug,
+                        collabState = collabState,
+                        defaultCollabDisplayName = settings.collabDisplayName,
                         onSearchChange = { controller.setSearchQuery(it) },
                         onSortChange = { controller.setSortMode(it) },
                         onOpenProject = { controller.openProject(it) },
@@ -121,7 +126,25 @@ fun main() = application {
                         onRenameProject = { id, newName -> controller.renameProjectInGallery(id, newName) },
                         onDeleteProject = { controller.deleteProject(it) },
                         onSelectTheme = { preset, dark -> controller.setTheme(preset, dark) },
-                        onSelectLanguage = { controller.setLanguage(it) }
+                        onSelectLanguage = { controller.setLanguage(it) },
+                        onSaveUpdateRepoSlug = { controller.setUpdateRepoSlug(it) },
+                        onCheckUpdates = { controller.checkForUpdates(silent = false) },
+                        onDownloadAndApplyUpdate = { controller.downloadAndApplyUpdate() },
+                        onStartLanDiscovery = { controller.startLanDiscovery() },
+                        onStopLanDiscovery = { controller.stopLanDiscovery() },
+                        onHostInternetCollab = { name, maxP, pin ->
+                            controller.hostInternetCollabFromGallery(name, maxP, pin)
+                        },
+                        onJoinInternetCollab = { code, name, pin ->
+                            controller.joinInternetCollabFromGallery(code, name, pin)
+                        },
+                        onHostLanCollab = { name, maxP, pin ->
+                            controller.hostLanCollabFromGallery(name, maxP, pin)
+                        },
+                        onJoinLanCollab = { host, port, name, pin ->
+                            controller.joinLanCollabFromGallery(host, port, name, pin)
+                        },
+                        onClearCollabError = { controller.clearCollabError() }
                     )
                 } else {
                     DesktopEditorScreen(

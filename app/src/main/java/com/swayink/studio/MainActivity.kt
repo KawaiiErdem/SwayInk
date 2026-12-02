@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
                 if (projectId == null) {
                     GalleryScreen(
                         state = galleryState,
+                        collabState = editorState.collabState,
                         onOpenProject = { id ->
                             editorViewModel.loadProject(id)
                             activeProjectId = id
@@ -135,7 +136,45 @@ class MainActivity : ComponentActivity() {
                         onUpdateLanguage = { lang -> galleryViewModel.updateLanguage(lang) },
                         onCheckUpdates = { slug -> galleryViewModel.saveRepoAndCheckUpdates(slug) },
                         onDownloadUpdate = { avail -> galleryViewModel.downloadAndInstallUpdate(avail) },
-                        onInstallReadyApk = { ready -> galleryViewModel.installReadyApk(ready) }
+                        onInstallReadyApk = { ready -> galleryViewModel.installReadyApk(ready) },
+                        onCollabDiscoveryActive = { active ->
+                            editorViewModel.setCollabDiscoveryActive(active)
+                        },
+                        onStartInternetCollabHost = { displayName, roomName, maxParticipants, pin ->
+                            val cleanTitle = roomName.trim().ifBlank { "Co-Draw" }
+                            galleryViewModel.createProject(cleanTitle, 1920, 1200, 0xFFFCF9F2.toInt(), false) { newId ->
+                                editorViewModel.loadProject(newId) {
+                                    editorViewModel.startInternetCollabHost(displayName, cleanTitle, maxParticipants, pin)
+                                }
+                                activeProjectId = newId
+                            }
+                        },
+                        onJoinInternetCollabRoom = { displayName, roomCode, pin ->
+                            val cleanTitle = "Co-Draw ${roomCode.trim().uppercase()}"
+                            galleryViewModel.createProject(cleanTitle, 1920, 1200, 0xFFFCF9F2.toInt(), false) { newId ->
+                                editorViewModel.loadProject(newId) {
+                                    editorViewModel.joinInternetCollabRoom(displayName, roomCode, pin)
+                                }
+                                activeProjectId = newId
+                            }
+                        },
+                        onStartLanCollabHost = { displayName, roomName, maxParticipants, port, pin ->
+                            val cleanTitle = roomName.trim().ifBlank { "Co-Draw" }
+                            galleryViewModel.createProject(cleanTitle, 1920, 1200, 0xFFFCF9F2.toInt(), false) { newId ->
+                                editorViewModel.loadProject(newId) {
+                                    editorViewModel.startCollabHost(displayName, cleanTitle, maxParticipants, port, pin)
+                                }
+                                activeProjectId = newId
+                            }
+                        },
+                        onJoinLanCollabRoom = { displayName, hostAddress, port, pin ->
+                            galleryViewModel.createProject("Co-Draw LAN", 1920, 1200, 0xFFFCF9F2.toInt(), false) { newId ->
+                                editorViewModel.loadProject(newId) {
+                                    editorViewModel.joinCollabRoom(displayName, hostAddress, port, pin)
+                                }
+                                activeProjectId = newId
+                            }
+                        }
                     )
                 } else {
                     EditorScreen(

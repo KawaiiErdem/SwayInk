@@ -231,8 +231,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
     }
 
-    fun loadProject(projectId: String) {
-        if (lastLoadedProjectId == projectId && _uiState.value.isLoaded) return
+    fun loadProject(projectId: String, onLoaded: (() -> Unit)? = null) {
+        if (lastLoadedProjectId == projectId && _uiState.value.isLoaded) {
+            onLoaded?.invoke()
+            return
+        }
         lastLoadedProjectId = projectId
         clearHistoryAndCollabTracking()
         viewModelScope.launch {
@@ -302,6 +305,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     fitCanvasTrigger = it.fitCanvasTrigger + 1
                 )
             }
+            onLoaded?.invoke()
         }
     }
 
@@ -1452,6 +1456,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val settings = _uiState.value.spenSettings
         if (!settings.hasSeenBrandStylusGuide) {
             updateSPenSettings(settings.copy(hasSeenBrandStylusGuide = true))
+        }
+    }
+
+    fun setCollabDiscoveryActive(active: Boolean) {
+        if (active) {
+            _uiState.update {
+                it.copy(collabState = it.collabState.copy(rejectReason = null, connectionFailed = false))
+            }
+            lanDiscovery.start()
+        } else {
+            lanDiscovery.stop()
         }
     }
 

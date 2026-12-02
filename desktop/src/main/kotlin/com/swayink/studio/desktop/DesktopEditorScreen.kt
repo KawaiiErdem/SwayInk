@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +114,9 @@ fun DesktopEditorScreen(
     val s = LocalStrings.current
     val coroutineScope = rememberCoroutineScope()
     val uiRenderer = remember(controller.imageCache) { DesktopSceneRenderer(controller.imageCache) }
+    DisposableEffect(uiRenderer, doc.id) {
+        onDispose { uiRenderer.clearLayerCache() }
+    }
 
     var showRenameDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
@@ -149,7 +153,7 @@ fun DesktopEditorScreen(
         }
     }
 
-    var playbackClockSec by remember { mutableStateOf(0f) }
+    val playbackClockState = remember { mutableStateOf(0f) }
     LaunchedEffect(doc.id, editorState.isPlaying, doc.loopDurationSec, doc.frames.size) {
         if (!editorState.isPlaying) return@LaunchedEffect
         var lastNanos = withFrameNanos { it }
@@ -158,17 +162,13 @@ fun DesktopEditorScreen(
             val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
             lastNanos = now
             val loop = doc.loopDurationSec.coerceAtLeast(0.5f)
-            playbackClockSec = (playbackClockSec + dt) % loop
+            playbackClockState.value = (playbackClockState.value + dt) % loop
         }
     }
 
-    val currentFrameIndex = if (editorState.isPlaying && doc.frames.size > 1) {
-        val loop = doc.loopDurationSec.coerceAtLeast(0.5f)
-        ((playbackClockSec / loop) * doc.frames.size).toInt().coerceIn(0, doc.frames.lastIndex)
-    } else {
-        doc.activeFrameIndex.coerceIn(0, doc.frames.lastIndex)
+    val currentRenderTimeProvider: () -> Float = {
+        if (editorState.isPlaying) playbackClockState.value else 0f
     }
-    val renderTimeSec = if (editorState.isPlaying) playbackClockSec else 0f
 
     var liveStroke by remember { mutableStateOf<Stroke?>(null) }
     var liveStrokeLayerId by remember { mutableStateOf<String?>(null) }
@@ -376,7 +376,7 @@ fun DesktopEditorScreen(
         // Main Workspace
         val latestEditorState by rememberUpdatedState(editorState)
         val latestSpaceHeld by rememberUpdatedState(isSpaceHeld)
-        val latestRenderTimeSec by rememberUpdatedState(renderTimeSec)
+        val latestTimeProvider by rememberUpdatedState(currentRenderTimeProvider)
 
         Box(
             modifier = Modifier
@@ -448,7 +448,7 @@ fun DesktopEditorScreen(
                                                 controller.setCustomPivot(cx, cy)
                                                 change.consume()
                                             } else if (curEditor.activeTool == DesktopActiveTool.EYEDROPPER) {
-                                                controller.sampleColorAt(cx, cy, latestRenderTimeSec)
+                                                controller.sampleColorAt(cx, cy, latestTimeProvider())
                                                 change.consume()
                                             } else {
                                                 val template = controller.buildStrokeTemplate()
@@ -546,6 +546,13 @@ fun DesktopEditorScreen(
                     }
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val activeRenderTimeSec = if (editorState.isPlaying) playbackClockState.value else 0f
+                    val activeFrameIndex = if (editorState.isPlaying && doc.frames.size > 1) {
+                        val loop = doc.loopDurationSec.coerceAtLeast(0.5f)
+                        ((activeRenderTimeSec / loop) * doc.frames.size).toInt().coerceIn(0, doc.frames.lastIndex)
+                    } else {
+                        doc.activeFrameIndex.coerceIn(0, doc.frames.lastIndex)
+                    }
                     drawIntoCanvas { canvas ->
                         val skia = canvas.nativeCanvas
                         skia.save()
@@ -557,12 +564,12 @@ fun DesktopEditorScreen(
                         uiRenderer.renderScene(
                             canvas = skia,
                             document = doc,
-                            timeSec = renderTimeSec,
+                            timeSec = activeRenderTimeSec,
                             options = DesktopSceneRenderOptions(
                                 showDraftingCheckerboard = true,
                                 showDraftingGrid = editorState.showGrid,
                                 showOnionSkin = doc.onionSkinEnabled,
-                                frameIndexOverride = currentFrameIndex,
+                                frameIndexOverride = activeFrameIndex,
                                 liveStroke = liveStroke,
                                 liveStrokeLayerId = liveStrokeLayerId,
                                 remoteLiveStrokes = collabState.remoteLiveStrokes
@@ -936,7 +943,7 @@ fun DesktopEditorScreen(
                     val defaultFileName = "$safeName.${cfg.format.extension}"
                     val target = saveDesktopExportFile(s.exportTitle, defaultFileName, cfg.format.extension)
                     if (target != null) {
-                        controller.startExport(cfg, target, renderTimeSec)
+                        controller.startExport(cfg, target, currentRenderTimeProvider())
                     }
                 }
             },

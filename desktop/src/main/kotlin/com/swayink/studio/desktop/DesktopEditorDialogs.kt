@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -868,6 +870,240 @@ fun DesktopExportDialog(
                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(if (exportState is DesktopExportState.Running) s.processingBtn else s.exportAndSaveBtn)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DesktopUpdateDialog(
+    currentVersion: String,
+    repoSlug: String,
+    updateState: DesktopUpdateState,
+    onSaveRepoSlug: (String) -> Unit,
+    onCheckNow: () -> Unit,
+    onDownloadAndApply: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val s = LocalStrings.current
+    var repoText by remember(repoSlug) { mutableStateOf(repoSlug) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = cs.surfaceContainerHigh,
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .widthIn(min = 420.dp, max = 540.dp)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = cs.primary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(s.updateTitle, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(
+                            s.currentVersionFmt(currentVersion),
+                            color = cs.onSurfaceVariant,
+                            fontSize = 12.sp
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = s.close)
+                    }
+                }
+
+                OutlinedTextField(
+                    value = repoText,
+                    onValueChange = { repoText = it },
+                    label = { Text(s.githubRepoLabel) },
+                    placeholder = { Text(s.githubRepoHint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = {
+                        onSaveRepoSlug(repoText.trim())
+                        onCheckNow()
+                    },
+                    enabled = updateState !is DesktopUpdateState.Checking &&
+                        updateState !is DesktopUpdateState.Downloading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (updateState is DesktopUpdateState.Checking) {
+                            s.checkingUpdate
+                        } else {
+                            s.checkUpdateBtn
+                        }
+                    )
+                }
+
+                when (updateState) {
+                    DesktopUpdateState.Idle -> Unit
+                    DesktopUpdateState.Checking -> {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    DesktopUpdateState.RepoNotConfigured -> {
+                        Text(s.updateRepoMissingMsg, color = cs.error, fontSize = 12.sp)
+                    }
+                    DesktopUpdateState.UpToDate -> {
+                        Surface(
+                            color = cs.primaryContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = cs.onPrimaryContainer)
+                                Text(s.upToDateMsg, color = cs.onPrimaryContainer, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                    is DesktopUpdateState.Available -> {
+                        Surface(
+                            color = cs.surfaceContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    s.newVersionFoundFmt(updateState.tagName),
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.primary,
+                                    fontSize = 14.sp
+                                )
+                                if (updateState.changelog.isNotBlank()) {
+                                    Text(
+                                        updateState.changelog,
+                                        fontSize = 12.sp,
+                                        color = cs.onSurfaceVariant,
+                                        modifier = Modifier.heightIn(max = 180.dp)
+                                    )
+                                }
+                                if (!updateState.downloadUrl.isNullOrBlank()) {
+                                    Button(
+                                        onClick = onDownloadAndApply,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(s.downloadInstallBtn)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { DesktopUpdater.openUrl(updateState.htmlUrl) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(s.openReleasePageBtn)
+                                }
+                            }
+                        }
+                    }
+                    is DesktopUpdateState.Downloading -> {
+                        val pct = (updateState.progress * 100f).toInt().coerceIn(0, 100)
+                        val dlMb = String.format("%.1f", updateState.downloadedBytes / (1024f * 1024f))
+                        val totalMb = if (updateState.totalBytes > 0L) {
+                            String.format("%.1f", updateState.totalBytes / (1024f * 1024f))
+                        } else {
+                            "?"
+                        }
+                        LinearProgressIndicator(
+                            progress = { updateState.progress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            s.downloadingProgressFmt(pct, dlMb, totalMb),
+                            fontSize = 12.sp,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                    is DesktopUpdateState.Applied -> {
+                        Surface(
+                            color = cs.primaryContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    s.desktopUpdateAppliedHint,
+                                    color = cs.onPrimaryContainer,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                val exe = updateState.restartExecutable
+                                if (exe != null) {
+                                    Button(
+                                        onClick = { DesktopUpdater.launchAndExit(exe) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(s.installNowBtn)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is DesktopUpdateState.Downloaded -> {
+                        Surface(
+                            color = cs.primaryContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    s.desktopUpdateDownloadedHint,
+                                    color = cs.onPrimaryContainer,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    updateState.file.absolutePath,
+                                    color = cs.onPrimaryContainer.copy(alpha = 0.8f),
+                                    fontSize = 11.sp
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { DesktopUpdater.openFileLocation(updateState.file) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(s.installNowBtn)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { DesktopUpdater.openUrl(updateState.htmlUrl) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(s.openReleasePageBtn)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is DesktopUpdateState.Error -> {
+                        Text(updateState.message, color = cs.error, fontSize = 12.sp)
+                    }
                 }
             }
         }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Add
@@ -31,10 +32,13 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,9 +70,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.swayink.studio.core.collab.CollabSessionSnapshot
 import com.swayink.studio.core.engine.AppLanguage
 import com.swayink.studio.core.engine.ProjectSummary
 import com.swayink.studio.core.engine.StudioThemePreset
@@ -101,6 +107,10 @@ fun DesktopGalleryScreen(
     themePreset: StudioThemePreset,
     darkTheme: Boolean,
     language: AppLanguage,
+    updateState: DesktopUpdateState,
+    updateRepoSlug: String,
+    collabState: CollabSessionSnapshot,
+    defaultCollabDisplayName: String,
     onSearchChange: (String) -> Unit,
     onSortChange: (DesktopGallerySort) -> Unit,
     onOpenProject: (String) -> Unit,
@@ -109,7 +119,17 @@ fun DesktopGalleryScreen(
     onRenameProject: (String, String) -> Unit,
     onDeleteProject: (String) -> Unit,
     onSelectTheme: (StudioThemePreset, Boolean) -> Unit,
-    onSelectLanguage: (AppLanguage) -> Unit
+    onSelectLanguage: (AppLanguage) -> Unit,
+    onSaveUpdateRepoSlug: (String) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onDownloadAndApplyUpdate: () -> Unit,
+    onStartLanDiscovery: () -> Unit,
+    onStopLanDiscovery: () -> Unit,
+    onHostInternetCollab: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
+    onJoinInternetCollab: (roomCode: String, displayName: String, pin: String) -> Unit,
+    onHostLanCollab: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
+    onJoinLanCollab: (hostAddress: String, port: Int, displayName: String, pin: String) -> Unit,
+    onClearCollabError: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
@@ -118,6 +138,8 @@ fun DesktopGalleryScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var showCollabDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ProjectSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProjectSummary?>(null) }
 
@@ -278,6 +300,20 @@ fun DesktopGalleryScreen(
                             )
                         }
                     }
+
+                    StudioSurfaceButton(
+                        onClick = { showCollabDialog = true },
+                        icon = Icons.Outlined.Groups,
+                        label = s.collab.button,
+                        height = 42.dp
+                    )
+
+                    StudioSurfaceButton(
+                        onClick = { showUpdateDialog = true },
+                        selected = updateState is DesktopUpdateState.Available,
+                        icon = Icons.Outlined.SystemUpdate,
+                        height = 42.dp
+                    )
 
                     StudioSurfaceButton(
                         onClick = { showThemeDialog = true },
@@ -442,6 +478,47 @@ fun DesktopGalleryScreen(
             currentLanguage = language,
             onSelectLanguage = onSelectLanguage,
             onDismiss = { showLanguageDialog = false }
+        )
+    }
+
+    if (showUpdateDialog) {
+        DesktopUpdateDialog(
+            currentVersion = DESKTOP_APP_VERSION,
+            repoSlug = updateRepoSlug,
+            updateState = updateState,
+            onSaveRepoSlug = onSaveUpdateRepoSlug,
+            onCheckNow = onCheckUpdates,
+            onDownloadAndApply = onDownloadAndApplyUpdate,
+            onDismiss = { showUpdateDialog = false }
+        )
+    }
+
+    if (showCollabDialog) {
+        DesktopCollabDialog(
+            collabState = collabState,
+            defaultDisplayName = defaultCollabDisplayName,
+            onStartLanDiscovery = onStartLanDiscovery,
+            onStopLanDiscovery = onStopLanDiscovery,
+            onHostInternetRoom = { displayName, maxP, pin ->
+                showCollabDialog = false
+                onHostInternetCollab(displayName, maxP, pin)
+            },
+            onJoinInternetRoom = { code, displayName, pin ->
+                showCollabDialog = false
+                onJoinInternetCollab(code, displayName, pin)
+            },
+            onHostLanRoom = { displayName, maxP, pin ->
+                showCollabDialog = false
+                onHostLanCollab(displayName, maxP, pin)
+            },
+            onJoinLanRoom = { host, port, displayName, pin ->
+                showCollabDialog = false
+                onJoinLanCollab(host, port, displayName, pin)
+            },
+            onUpdateMaxParticipants = {},
+            onLeaveRoom = {},
+            onClearError = onClearCollabError,
+            onDismiss = { showCollabDialog = false }
         )
     }
 }
@@ -634,6 +711,8 @@ private fun DesktopNewCanvasDialog(
     val s = LocalStrings.current
     var name by remember { mutableStateOf(s.defaultSketchName) }
     var selectedPresetIdx by remember { mutableStateOf(0) }
+    var customWidthText by remember { mutableStateOf("1920") }
+    var customHeightText by remember { mutableStateOf("1080") }
     var transparentBg by remember { mutableStateOf(false) }
 
     val bgOptions = listOf(
@@ -699,6 +778,81 @@ private fun DesktopNewCanvasDialog(
                             }
                         }
                     }
+
+                    val customIdx = DESKTOP_CANVAS_PRESETS.size
+                    val customSelected = selectedPresetIdx == customIdx
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { selectedPresetIdx = customIdx },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (customSelected) cs.primaryContainer else cs.surfaceContainerHigh
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = s.customSizePresetLabel,
+                                    color = if (customSelected) cs.onPrimaryContainer else cs.onSurface,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (customSelected) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                                Text(
+                                    text = s.customSizeRangeHint,
+                                    color = if (customSelected) cs.onPrimaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (customSelected) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = customWidthText,
+                                        onValueChange = { v ->
+                                            customWidthText = v.filter { ch -> ch.isDigit() }.take(4)
+                                        },
+                                        singleLine = true,
+                                        label = { Text(s.widthPxLabel, fontSize = 11.sp) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val oldW = customWidthText
+                                            customWidthText = customHeightText
+                                            customHeightText = oldW
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.SwapHoriz,
+                                            contentDescription = null,
+                                            tint = cs.onPrimaryContainer
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = customHeightText,
+                                        onValueChange = { v ->
+                                            customHeightText = v.filter { ch -> ch.isDigit() }.take(4)
+                                        },
+                                        singleLine = true,
+                                        label = { Text(s.heightPxLabel, fontSize = 11.sp) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Row(
@@ -756,11 +910,18 @@ private fun DesktopNewCanvasDialog(
         },
         confirmButton = {
             Button(onClick = {
-                val p = DESKTOP_CANVAS_PRESETS[selectedPresetIdx]
+                val (w, h) = if (selectedPresetIdx >= DESKTOP_CANVAS_PRESETS.size) {
+                    val parsedW = (customWidthText.toIntOrNull() ?: 1920).coerceIn(320, 4096)
+                    val parsedH = (customHeightText.toIntOrNull() ?: 1080).coerceIn(320, 4096)
+                    parsedW to parsedH
+                } else {
+                    val p = DESKTOP_CANVAS_PRESETS[selectedPresetIdx]
+                    p.width to p.height
+                }
                 onCreate(
                     name.trim().ifBlank { s.defaultSketchName },
-                    p.width,
-                    p.height,
+                    w,
+                    h,
                     bgOptions[selectedBgIdx].first,
                     transparentBg
                 )

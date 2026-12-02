@@ -152,6 +152,9 @@ class DesktopStudioController {
     private val _exportState = MutableStateFlow<DesktopExportState>(DesktopExportState.Idle)
     val exportState: StateFlow<DesktopExportState> = _exportState.asStateFlow()
 
+    private val _updateState = MutableStateFlow<DesktopUpdateState>(DesktopUpdateState.Idle)
+    val updateState: StateFlow<DesktopUpdateState> = _updateState.asStateFlow()
+
     private val undoStack = ArrayDeque<ProjectDocument>()
     private val redoStack = ArrayDeque<ProjectDocument>()
     private val maxHistorySteps = 60
@@ -187,6 +190,9 @@ class DesktopStudioController {
             applySavedSettingsToEditor(loaded)
             storage.ensureStarterProjectIfFirstRun(renderer)
             refreshProjects()
+            if (loaded.updateRepoSlug.isNotBlank()) {
+                checkForUpdates(silent = true)
+            }
         }
     }
 
@@ -1023,7 +1029,147 @@ class DesktopStudioController {
         }
     }
 
+    // ---- Desktop In-App Updater ----
+
+    fun setUpdateRepoSlug(slug: String) {
+        _settings.update { it.copy(updateRepoSlug = slug.trim()) }
+        persistSettingsDebounced()
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        val repoSlug = _settings.value.updateRepoSlug
+        if (repoSlug.isBlank()) {
+            if (!silent) _updateState.value = DesktopUpdateState.RepoNotConfigured
+            return
+        }
+        if (_updateState.value is DesktopUpdateState.Checking ||
+            _updateState.value is DesktopUpdateState.Downloading
+        ) {
+            return
+        }
+        if (!silent) {
+            _updateState.value = DesktopUpdateState.Checking
+        }
+        scope.launch {
+            val result = DesktopUpdater.checkLatestRelease(repoSlug, DESKTOP_APP_VERSION)
+            if (silent && result !is DesktopUpdateState.Available) {
+                if (_updateState.value is DesktopUpdateState.Checking) {
+                    _updateState.value = DesktopUpdateState.Idle
+                }
+                return@launch
+            }
+            _updateState.value = result
+        }
+    }
+
+    fun downloadAndApplyUpdate() {
+        val avail = _updateState.value as? DesktopUpdateState.Available ?: return
+        _updateState.value = DesktopUpdateState.Downloading(
+            tagName = avail.tagName,
+            progress = 0f,
+            downloadedBytes = 0L,
+            totalBytes = avail.sizeBytes
+        )
+        scope.launch {
+            val result = DesktopUpdater.downloadAndApply(avail) { dl, total ->
+                val p = if (total > 0L) (dl.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                _updateState.value = DesktopUpdateState.Downloading(
+                    tagName = avail.tagName,
+                    progress = p,
+                    downloadedBytes = dl,
+                    totalBytes = total
+                )
+            }
+            _updateState.value = result
+        }
+    }
+
+    fun resetUpdateState() {
+        if (_updateState.value !is DesktopUpdateState.Downloading) {
+            _updateState.value = DesktopUpdateState.Idle
+        }
+    }
+
     // ---- Cross-Platform Co-Draw (2-8 Participants, Default 4) ----
+
+    private suspend fun openBlankProjectForCollab(roomTitle: String) {
+        stopCollabSession()
+        synchronized(documentLock) {
+            undoStack.clear()
+            redoStack.clear()
+            localAuthoredStrokeIds.clear()
+            committedStrokeIds.clear()
+        }
+        val doc = storage.createProject(
+            name = roomTitle,
+            width = 1920,
+            height = 1200,
+            backgroundColor = 0xFFFCF9F2.toInt(),
+            transparentBackground = false,
+            renderer = renderer
+        )
+        refreshProjects()
+        val safeDoc = if (doc.frames.isEmpty()) doc.copy(frames = listOf(AnimationFrame())) else doc
+        _editorState.update {
+            it.copy(
+                document = safeDoc,
+                isLoading = false,
+                saveStatus = DesktopSaveStatus.SAVED,
+                isPlaying = true,
+                canUndo = false,
+                canRedo = false,
+                openPanel = DesktopEditorPanel.NONE,
+                viewportFitCounter = it.viewportFitCounter + 1
+            )
+        }
+    }
+
+    fun hostInternetCollabFromGallery(
+        displayName: String,
+        maxParticipants: Int = DEFAULT_COLLAB_PARTICIPANTS,
+        pin: String = ""
+    ) {
+        scope.launch {
+            val title = "Co-Draw (${displayName.trim().ifBlank { "Host" }})"
+            openBlankProjectForCollab(title)
+            hostInternetCollabRoom(displayName, maxParticipants, pin)
+        }
+    }
+
+    fun joinInternetCollabFromGallery(
+        roomCode: String,
+        displayName: String,
+        pin: String = ""
+    ) {
+        scope.launch {
+            openBlankProjectForCollab("Co-Draw ${roomCode.trim().uppercase()}")
+            joinInternetCollabRoom(roomCode, displayName, pin)
+        }
+    }
+
+    fun hostLanCollabFromGallery(
+        displayName: String,
+        maxParticipants: Int = DEFAULT_COLLAB_PARTICIPANTS,
+        pin: String = ""
+    ) {
+        scope.launch {
+            val title = "Co-Draw (${displayName.trim().ifBlank { "Host" }})"
+            openBlankProjectForCollab(title)
+            hostCollabRoom(displayName, maxParticipants, pin)
+        }
+    }
+
+    fun joinLanCollabFromGallery(
+        hostAddress: String,
+        port: Int = DEFAULT_COLLAB_PORT,
+        displayName: String,
+        pin: String = ""
+    ) {
+        scope.launch {
+            openBlankProjectForCollab("Co-Draw LAN")
+            joinCollabRoom(hostAddress, port, displayName, pin)
+        }
+    }
 
     fun hostCollabRoom(
         displayName: String,

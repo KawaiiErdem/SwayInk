@@ -34,7 +34,7 @@ func main() {
 		os.Exit(1)
 	}
 	baseDir := filepath.Dir(exePath)
-	jarPath := filepath.Join(baseDir, "app", "SwayInk-windows-x64-1.2.1.jar")
+	jarPath := filepath.Join(baseDir, "app", "SwayInk-windows-x64-1.2.2.jar")
 	if _, err := os.Stat(jarPath); err != nil {
 		writeErrorLog(baseDir, fmt.Sprintf("Missing jar file: %s (%v)", jarPath, err))
 		os.Exit(1)

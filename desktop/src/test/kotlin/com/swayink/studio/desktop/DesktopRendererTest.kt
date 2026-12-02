@@ -215,4 +215,89 @@ class DesktopRendererTest {
         (uiThreads + thumbThreads).forEach { it.join() }
         assertNull("Concurrent render failure: ${firstFailure.get()}", firstFailure.get())
     }
+
+    @Test
+    fun layerCacheClassificationAndCachedRenderWorkCleanly() {
+        val staticStroke = Stroke(
+            seed = 1,
+            brushType = BrushType.INK_GPEN,
+            colorArgb = 0xFF1A1A1D.toInt(),
+            baseSize = 10f,
+            points = listOf(StrokePoint(20f, 20f, 0.7f), StrokePoint(120f, 90f, 0.8f))
+        )
+        val staticLayer = DrawingLayer(name = "Static", strokes = listOf(staticStroke))
+        assertEquals(
+            com.swayink.studio.core.engine.LayerAnimationKind.STATIC,
+            com.swayink.studio.core.engine.LayerRenderCacheSupport.classifyLayerAnimation(staticLayer)
+        )
+        assertEquals(
+            0,
+            com.swayink.studio.core.engine.LayerRenderCacheSupport.quantizeLayerTime(
+                staticLayer,
+                2.73f,
+                4.0f
+            ).first
+        )
+
+        val wiggleStroke = staticStroke.copy(brushType = BrushType.WIGGLE_INK)
+        val boilLayer = DrawingLayer(name = "Boil", strokes = listOf(wiggleStroke))
+        assertEquals(
+            com.swayink.studio.core.engine.LayerAnimationKind.FULL_LOOP,
+            com.swayink.studio.core.engine.LayerRenderCacheSupport.classifyLayerAnimation(boilLayer)
+        )
+
+        val doc = ProjectDocument(
+            id = "cache-test",
+            name = "Cache Test",
+            canvasWidth = 320,
+            canvasHeight = 240,
+            frames = listOf(AnimationFrame(layers = listOf(staticLayer, boilLayer))),
+            activeLayerId = boilLayer.id
+        )
+        val renderer = DesktopSceneRenderer()
+        val s1 = Surface.makeRasterN32Premul(doc.canvasWidth, doc.canvasHeight)
+        val s2 = Surface.makeRasterN32Premul(doc.canvasWidth, doc.canvasHeight)
+        try {
+            renderer.renderScene(
+                canvas = s1.canvas,
+                document = doc,
+                timeSec = 0.25f,
+                options = DesktopSceneRenderOptions()
+            )
+            renderer.renderScene(
+                canvas = s2.canvas,
+                document = doc,
+                timeSec = 0.25f,
+                options = DesktopSceneRenderOptions(bypassLayerCache = true)
+            )
+            val b1 = s1.makeImageSnapshot().encodeToData()!!.bytes
+            val b2 = s2.makeImageSnapshot().encodeToData()!!.bytes
+            assertTrue(b1.size > 100)
+            assertTrue(b2.size > 100)
+        } finally {
+            s1.close()
+            s2.close()
+            renderer.clearLayerCache()
+        }
+    }
+
+    @Test
+    fun desktopUpdaterSelectsPlatformAssetsAndSemVerCorrectly() {
+        val assets = listOf(
+            com.swayink.studio.update.GithubReleaseAsset("SwayInk-v1.2.2-linux-x64.jar", "https://example.com/linux.jar", 10),
+            com.swayink.studio.update.GithubReleaseAsset("SwayInk-v1.2.2-linux-x64.tar.gz", "https://example.com/linux.tar.gz", 20),
+            com.swayink.studio.update.GithubReleaseAsset("SwayInk-v1.2.2-windows-x64.jar", "https://example.com/win.jar", 30),
+            com.swayink.studio.update.GithubReleaseAsset("SwayInk-v1.2.2-windows-x64.zip", "https://example.com/win.zip", 40)
+        )
+        assertEquals(
+            "SwayInk-v1.2.2-linux-x64.tar.gz",
+            DesktopUpdater.selectBestAsset(assets, isWindows = false)?.name
+        )
+        assertEquals(
+            "SwayInk-v1.2.2-windows-x64.zip",
+            DesktopUpdater.selectBestAsset(assets, isWindows = true)?.name
+        )
+        assertTrue(com.swayink.studio.update.SemVerComparator.isNewerVersion("v1.2.2", "1.2.1"))
+        assertTrue(!com.swayink.studio.update.SemVerComparator.isNewerVersion("v1.2.2", "1.2.2"))
+    }
 }

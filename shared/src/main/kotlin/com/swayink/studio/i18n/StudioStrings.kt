@@ -368,6 +368,52 @@ data class StudioStrings(
     val stylusGuideXiaomiBody: String get() = stylusGuide.xiaomiBody
     val stylusGuideHonorTitle: String get() = stylusGuide.honorTitle
     val stylusGuideHonorBody: String get() = stylusGuide.honorBody
+
+    val customSizePresetLabel: String
+        get() = when (cancel) {
+            "İptal" -> "Özel Boyut"
+            "キャンセル" -> "カスタムサイズ"
+            "取消" -> "自定义尺寸"
+            "Отмена" -> "Свой размер"
+            else -> "Custom Size"
+        }
+    val widthPxLabel: String
+        get() = when (cancel) {
+            "İptal" -> "Genişlik (px)"
+            "キャンセル" -> "幅 (px)"
+            "取消" -> "宽度 (px)"
+            "Отмена" -> "Ширина (px)"
+            else -> "Width (px)"
+        }
+    val heightPxLabel: String
+        get() = when (cancel) {
+            "İptal" -> "Yükseklik (px)"
+            "キャンセル" -> "高さ (px)"
+            "取消" -> "高度 (px)"
+            "Отмена" -> "Высота (px)"
+            else -> "Height (px)"
+        }
+    val customSizeRangeHint: String
+        get() = when (cancel) {
+            "İptal" -> "320 - 4096 px arası"
+            else -> "320 - 4096 px"
+        }
+    val desktopUpdateAppliedHint: String
+        get() = when (cancel) {
+            "İptal" -> "Güncelleme uygulandı. Yeni sürüm için uygulamayı yeniden başlatın."
+            "キャンセル" -> "アップデートを適用しました。再起動して新しいバージョンを使用してください。"
+            "取消" -> "更新已安装，请重启 SwayInk 以使用新版本。"
+            "Отмена" -> "Обновление установлено. Перезапустите SwayInk для запуска новой версии."
+            else -> "Update installed. Restart SwayInk to use the new version."
+        }
+    val desktopUpdateDownloadedHint: String
+        get() = when (cancel) {
+            "İptal" -> "Güncelleme indirildi. Kurulum için indirilen dosyayı veya klasörü açın."
+            "キャンセル" -> "アップデートをダウンロードしました。ファイルまたはフォルダを開いてインストールしてください。"
+            "取消" -> "更新已下载，请打开下载的文件或文件夹进行安装。"
+            "Отмена" -> "Обновление скачано. Откройте загруженный файл или папку для установки."
+            else -> "Update downloaded. Open the downloaded file or folder to install."
+        }
     val stylusGuideLenovoTitle: String get() = stylusGuide.lenovoTitle
     val stylusGuideLenovoBody: String get() = stylusGuide.lenovoBody
     val stylusGuideDetectedBadge: String get() = stylusGuide.detectedBadge

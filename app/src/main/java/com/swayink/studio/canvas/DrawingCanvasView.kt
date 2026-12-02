@@ -1653,5 +1653,6 @@ class DrawingCanvasView(
         cancelFingerLongPress()
         samplingBitmap?.recycle()
         samplingBitmap = null
+        sceneRenderer.clearLayerCache()
     }
 }
