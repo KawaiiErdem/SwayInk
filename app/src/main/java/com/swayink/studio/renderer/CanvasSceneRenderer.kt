@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import com.swayink.studio.core.engine.AnimationFrame
 import com.swayink.studio.core.engine.DrawingLayer
+import com.swayink.studio.core.engine.LayerAnimationKind
 import com.swayink.studio.core.engine.LayerBakeKey
 import com.swayink.studio.core.engine.LayerBlendMode
 import com.swayink.studio.core.engine.LayerRenderCacheSupport
@@ -47,8 +48,8 @@ class CanvasSceneRenderer(
     private val layerComposePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val imageRect = RectF()
-    private val maxBakedEntries = 12
-    private val bakedLayers = object : LinkedHashMap<LayerBakeKey, Bitmap>(16, 0.75f, true) {
+    private val maxBakedEntries = 20
+    private val bakedLayers = object : LinkedHashMap<LayerBakeKey, Bitmap>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LayerBakeKey, Bitmap>): Boolean {
             if (size > maxBakedEntries) {
                 if (!eldest.value.isRecycled) {
@@ -224,21 +225,46 @@ class CanvasSceneRenderer(
         existingLayerIds: Set<String>
     ) {
         val hasLocalLive = options.liveStroke != null && options.liveStrokeLayerId == layer.id
+        val hasRemoteLive = options.remoteLiveStrokes.any {
+            isRemoteStrokeForLayer(it.first, layer.id, fallbackLiveLayerId, existingLayerIds)
+        }
         val hasLiveEraser = (hasLocalLive && options.liveStroke!!.isEraser) ||
             options.remoteLiveStrokes.any {
                 it.second.isEraser && isRemoteStrokeForLayer(it.first, layer.id, fallbackLiveLayerId, existingLayerIds)
             }
 
+        if (layer.strokes.isEmpty() && layer.image == null) {
+            if (hasLocalLive || hasRemoteLive) {
+                drawLayerDirect(canvas, layer, document, timeSec, options, fallbackLiveLayerId, existingLayerIds)
+            }
+            return
+        }
+
+        val animKind = LayerRenderCacheSupport.classifyLayerAnimation(layer)
         if (!options.bypassLayerCache &&
             options.maxStrokeOrder == null &&
             !hasLiveEraser &&
+            animKind != LayerAnimationKind.FULL_LOOP &&
             document.canvasWidth in 1..4096 &&
             document.canvasHeight in 1..4096
         ) {
             val (bucket, quantizedTime) = LayerRenderCacheSupport.quantizeLayerTime(layer, timeSec, document.loopDurationSec)
             val key = LayerRenderCacheSupport.buildKey(document, layer, bucket).copy(opacity = 1f, blendMode = LayerBlendMode.NORMAL)
-            val cached = bakedLayers[key]?.takeIf { !it.isRecycled } ?: bakeLayerBitmap(layer, document, quantizedTime).also { bmp ->
-                bakedLayers[key] = bmp
+            val cached = bakedLayers[key]?.takeIf { !it.isRecycled } ?: run {
+                val prevKey = if (layer.strokes.isNotEmpty()) {
+                    bakedLayers.entries.firstOrNull { !it.value.isRecycled && LayerRenderCacheSupport.canIncrementallyAppend(it.key, key) }?.key
+                } else {
+                    null
+                }
+                val newBmp = if (prevKey != null) {
+                    val prevBmp = bakedLayers[prevKey]!!
+                    bakeLayerIncremental(prevBmp, layer.strokes.last(), layer, document, quantizedTime)
+                } else {
+                    bakeLayerBitmap(layer, document, quantizedTime)
+                }
+                pruneStaleLayerEntries(layer.id, bucket)
+                bakedLayers[key] = newBmp
+                newBmp
             }
 
             layerComposePaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
@@ -248,60 +274,85 @@ class CanvasSceneRenderer(
                 LayerBlendMode.SCREEN -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
                 LayerBlendMode.ADD -> PorterDuffXfermode(PorterDuff.Mode.ADD)
             }
-            canvas.drawBitmap(cached, 0f, 0f, layerComposePaint)
-
-            val hasRemoteLive = options.remoteLiveStrokes.any {
-                isRemoteStrokeForLayer(it.first, layer.id, fallbackLiveLayerId, existingLayerIds)
+            val transform = MotionMath.evaluateLayerTransform(
+                layer = layer,
+                timeSec = timeSec,
+                loopDurationSec = document.loopDurationSec,
+                canvasWidth = document.canvasWidth,
+                canvasHeight = document.canvasHeight
+            )
+            val useSaveLayer = (hasLocalLive || hasRemoteLive) && (layer.opacity < 0.99f || layer.blendMode != LayerBlendMode.NORMAL)
+            val saveId = if (useSaveLayer) {
+                canvas.saveLayer(0f, 0f, document.canvasWidth.toFloat(), document.canvasHeight.toFloat(), layerComposePaint)
+            } else {
+                canvas.save()
             }
-            if (hasLocalLive || hasRemoteLive) {
-                val transform = MotionMath.evaluateLayerTransform(
-                    layer = layer,
-                    timeSec = timeSec,
-                    loopDurationSec = document.loopDurationSec,
-                    canvasWidth = document.canvasWidth,
-                    canvasHeight = document.canvasHeight
-                )
-                val useSaveLayer = layer.opacity < 0.99f || layer.blendMode != LayerBlendMode.NORMAL
-                val liveSaveId = if (useSaveLayer) {
-                    canvas.saveLayer(0f, 0f, document.canvasWidth.toFloat(), document.canvasHeight.toFloat(), layerComposePaint)
-                } else {
-                    canvas.save()
+            try {
+                canvas.save()
+                canvas.translate(transform.pivotX + transform.translateX, transform.pivotY + transform.translateY)
+                canvas.rotate(transform.rotationDeg)
+                canvas.scale(transform.scaleX, transform.scaleY)
+                canvas.translate(-transform.pivotX, -transform.pivotY)
+                canvas.drawBitmap(cached, 0f, 0f, if (useSaveLayer) null else layerComposePaint)
+                if (hasLocalLive) {
+                    strokeRenderer.drawStroke(
+                        canvas = canvas,
+                        stroke = options.liveStroke!!,
+                        layerMotion = layer.motion,
+                        timeSec = timeSec,
+                        loopDurationSec = document.loopDurationSec
+                    )
                 }
-                try {
-                    canvas.save()
-                    canvas.translate(transform.pivotX + transform.translateX, transform.pivotY + transform.translateY)
-                    canvas.rotate(transform.rotationDeg)
-                    canvas.scale(transform.scaleX, transform.scaleY)
-                    canvas.translate(-transform.pivotX, -transform.pivotY)
-                    if (hasLocalLive) {
+                for ((remoteLayerId, remoteStroke) in options.remoteLiveStrokes) {
+                    if (isRemoteStrokeForLayer(remoteLayerId, layer.id, fallbackLiveLayerId, existingLayerIds)) {
                         strokeRenderer.drawStroke(
                             canvas = canvas,
-                            stroke = options.liveStroke!!,
+                            stroke = remoteStroke,
                             layerMotion = layer.motion,
                             timeSec = timeSec,
                             loopDurationSec = document.loopDurationSec
                         )
                     }
-                    for ((remoteLayerId, remoteStroke) in options.remoteLiveStrokes) {
-                        if (isRemoteStrokeForLayer(remoteLayerId, layer.id, fallbackLiveLayerId, existingLayerIds)) {
-                            strokeRenderer.drawStroke(
-                                canvas = canvas,
-                                stroke = remoteStroke,
-                                layerMotion = layer.motion,
-                                timeSec = timeSec,
-                                loopDurationSec = document.loopDurationSec
-                            )
-                        }
-                    }
-                    canvas.restore()
-                } finally {
-                    canvas.restoreToCount(liveSaveId)
                 }
+                canvas.restore()
+            } finally {
+                canvas.restoreToCount(saveId)
             }
             return
         }
 
         drawLayerDirect(canvas, layer, document, timeSec, options, fallbackLiveLayerId, existingLayerIds)
+    }
+
+    private fun pruneStaleLayerEntries(layerId: String, timeBucket: Int) {
+        val it = bakedLayers.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry.key.layerId == layerId && entry.key.timeBucket == timeBucket) {
+                if (!entry.value.isRecycled) entry.value.recycle()
+                it.remove()
+            }
+        }
+    }
+
+    private fun bakeLayerIncremental(
+        prevBmp: Bitmap,
+        newStroke: Stroke,
+        layer: DrawingLayer,
+        document: ProjectDocument,
+        timeSec: Float
+    ): Bitmap {
+        val bmp = Bitmap.createBitmap(document.canvasWidth, document.canvasHeight, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawBitmap(prevBmp, 0f, 0f, null)
+        strokeRenderer.drawStroke(
+            canvas = c,
+            stroke = newStroke,
+            layerMotion = layer.motion,
+            timeSec = timeSec,
+            loopDurationSec = document.loopDurationSec
+        )
+        return bmp
     }
 
     private fun bakeLayerBitmap(
@@ -319,7 +370,8 @@ class CanvasSceneRenderer(
             options = SceneRenderOptions(bypassLayerCache = true),
             fallbackLiveLayerId = null,
             existingLayerIds = emptySet(),
-            includeLiveStrokes = false
+            includeLiveStrokes = false,
+            applyLayerTransform = false
         )
         return bmp
     }
@@ -380,20 +432,23 @@ class CanvasSceneRenderer(
         options: SceneRenderOptions,
         fallbackLiveLayerId: String?,
         existingLayerIds: Set<String>,
-        includeLiveStrokes: Boolean
+        includeLiveStrokes: Boolean,
+        applyLayerTransform: Boolean = true
     ) {
-        val transform = MotionMath.evaluateLayerTransform(
-            layer = layer,
-            timeSec = timeSec,
-            loopDurationSec = document.loopDurationSec,
-            canvasWidth = document.canvasWidth,
-            canvasHeight = document.canvasHeight
-        )
         canvas.save()
-        canvas.translate(transform.pivotX + transform.translateX, transform.pivotY + transform.translateY)
-        canvas.rotate(transform.rotationDeg)
-        canvas.scale(transform.scaleX, transform.scaleY)
-        canvas.translate(-transform.pivotX, -transform.pivotY)
+        if (applyLayerTransform) {
+            val transform = MotionMath.evaluateLayerTransform(
+                layer = layer,
+                timeSec = timeSec,
+                loopDurationSec = document.loopDurationSec,
+                canvasWidth = document.canvasWidth,
+                canvasHeight = document.canvasHeight
+            )
+            canvas.translate(transform.pivotX + transform.translateX, transform.pivotY + transform.translateY)
+            canvas.rotate(transform.rotationDeg)
+            canvas.scale(transform.scaleX, transform.scaleY)
+            canvas.translate(-transform.pivotX, -transform.pivotY)
+        }
 
         val layerImg = layer.image
         if (layerImg != null && imageCache != null) {

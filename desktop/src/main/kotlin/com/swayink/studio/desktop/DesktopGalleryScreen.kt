@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import com.swayink.studio.core.collab.CollabSessionSnapshot
 import com.swayink.studio.core.engine.AppLanguage
 import com.swayink.studio.core.engine.ProjectSummary
+import com.swayink.studio.core.engine.SPenSettings
 import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.i18n.LocalStrings
 import com.swayink.studio.i18n.StudioStrings
@@ -103,6 +105,8 @@ private val DESKTOP_CANVAS_PRESETS = listOf(
 
 @Composable
 fun DesktopGalleryScreen(
+    controller: DesktopStudioController,
+    settings: SPenSettings,
     galleryState: DesktopGalleryUiState,
     themePreset: StudioThemePreset,
     darkTheme: Boolean,
@@ -140,6 +144,7 @@ fun DesktopGalleryScreen(
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showCollabDialog by remember { mutableStateOf(false) }
+    var showCommunityDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ProjectSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProjectSummary?>(null) }
 
@@ -305,6 +310,13 @@ fun DesktopGalleryScreen(
                         onClick = { showCollabDialog = true },
                         icon = Icons.Outlined.Groups,
                         label = s.collab.button,
+                        height = 42.dp
+                    )
+
+                    StudioSurfaceButton(
+                        onClick = { showCommunityDialog = true },
+                        icon = Icons.Outlined.Public,
+                        label = "Topluluk",
                         height = 42.dp
                     )
 
@@ -519,6 +531,15 @@ fun DesktopGalleryScreen(
             onLeaveRoom = {},
             onClearError = onClearCollabError,
             onDismiss = { showCollabDialog = false }
+        )
+    }
+
+    if (showCommunityDialog) {
+        DesktopCommunityDialog(
+            controller = controller,
+            settings = settings,
+            onOpenRemixedProject = { showCommunityDialog = false },
+            onDismiss = { showCommunityDialog = false }
         )
     }
 }

@@ -5,9 +5,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.swayink.studio.BuildConfig
 import com.swayink.studio.core.engine.AppLanguage
+import com.swayink.studio.core.engine.ProjectDocument
 import com.swayink.studio.core.engine.ProjectSummary
 import com.swayink.studio.core.engine.SPenSettings
 import com.swayink.studio.core.engine.StudioThemePreset
+import com.swayink.studio.core.engine.newStudioId
 import com.swayink.studio.data.ProjectRepository
 import com.swayink.studio.data.SettingsRepository
 import com.swayink.studio.renderer.CanvasSceneRenderer
@@ -139,6 +141,25 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             )
             refreshProjectsInternal()
             onCreated(doc.id)
+        }
+    }
+
+    fun importCommunityRemix(
+        remoteDoc: ProjectDocument,
+        onOpened: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val freshDoc = remoteDoc.copy(
+                id = newStudioId(),
+                name = "${remoteDoc.name.ifBlank { "Remix" }} (Remix)".take(60),
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+            val thumb = renderer.renderThumbnail(freshDoc, maxDimension = 480)
+            val saved = projectRepo.saveProject(freshDoc, thumb)
+            thumb.recycle()
+            refreshProjectsInternal()
+            onOpened(saved.id)
         }
     }
 

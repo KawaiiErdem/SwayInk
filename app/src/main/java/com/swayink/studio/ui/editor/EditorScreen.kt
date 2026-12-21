@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.GridOn
@@ -106,6 +107,7 @@ import com.swayink.studio.core.engine.RadialMenuTriggerMode
 import com.swayink.studio.core.engine.StudioLayoutMode
 import com.swayink.studio.i18n.LocalStrings
 import com.swayink.studio.ui.gallery.RenameProjectDialog
+import com.swayink.studio.ui.community.PublishCommunityDialog
 import com.swayink.studio.ui.state.AutosaveState
 import com.swayink.studio.ui.state.EditorUiState
 import com.swayink.studio.ui.state.EditorViewModel
@@ -136,6 +138,7 @@ fun EditorScreen(
     var lastFitTrigger by remember { mutableIntStateOf(-1) }
     var lastPhotoPickerTrigger by remember { mutableIntStateOf(0) }
     var canvasViewRef by remember { mutableStateOf<DrawingCanvasView?>(null) }
+    var showPublishCommunityDialog by remember { mutableStateOf(false) }
 
     var isDrawingRaw by remember { mutableStateOf(false) }
     var isHoveringRaw by remember { mutableStateOf(false) }
@@ -498,6 +501,16 @@ fun EditorScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Toplulukta Paylaş", color = cs.onSurface, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.CloudUpload, null, tint = cs.primary)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showPublishCommunityDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(s.addPhotoBtn, color = cs.onSurface, fontSize = 13.sp) },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.AddPhotoAlternate, null, tint = cs.onSurfaceVariant)
@@ -723,6 +736,12 @@ fun EditorScreen(
                                 contentPaddingHorizontal = 9.dp
                             )
                             StudioSurfaceButton(
+                                onClick = { showPublishCommunityDialog = true },
+                                icon = Icons.Outlined.CloudUpload,
+                                height = 34.dp,
+                                contentPaddingHorizontal = 9.dp
+                            )
+                            StudioSurfaceButton(
                                 onClick = { viewModel.toggleFrameStrip() },
                                 selected = state.isFrameStripVisible,
                                 icon = Icons.Outlined.MovieCreation,
@@ -905,6 +924,12 @@ fun EditorScreen(
                                 } else {
                                     s.collabButton
                                 }
+                            )
+
+                            StudioSurfaceButton(
+                                onClick = { showPublishCommunityDialog = true },
+                                icon = Icons.Outlined.CloudUpload,
+                                label = "Paylaş"
                             )
 
                             StudioSurfaceButton(
@@ -1355,6 +1380,18 @@ fun EditorScreen(
             onUpdateConfig = { viewModel.updateExportConfig(it) },
             onStartExport = { viewModel.startExport() },
             onDismiss = { viewModel.closeExportDialog() }
+        )
+    }
+
+    if (showPublishCommunityDialog) {
+        PublishCommunityDialog(
+            document = state.document,
+            settings = state.spenSettings,
+            onUpdateSettings = { viewModel.updateSPenSettings(it) },
+            onExportMedia = { asGif, includeProj ->
+                viewModel.exportBytesForCommunity(asGif, includeProj)
+            },
+            onDismiss = { showPublishCommunityDialog = false }
         )
     }
 }

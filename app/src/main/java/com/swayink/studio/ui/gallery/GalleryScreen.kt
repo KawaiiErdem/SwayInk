@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -85,11 +86,13 @@ import androidx.compose.ui.unit.sp
 import com.swayink.studio.BuildConfig
 import com.swayink.studio.core.collab.CollabSessionSnapshot
 import com.swayink.studio.core.engine.AppLanguage
+import com.swayink.studio.core.engine.ProjectDocument
 import com.swayink.studio.core.engine.ProjectSummary
 import com.swayink.studio.core.engine.SPenSettings
 import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.i18n.LocalStrings
 import com.swayink.studio.i18n.StudioStrings
+import com.swayink.studio.ui.community.CommunityDialog
 import com.swayink.studio.ui.editor.CollabDialog
 import com.swayink.studio.ui.editor.SPenSettingsDialog
 import com.swayink.studio.ui.editor.UpdateDialog
@@ -132,7 +135,8 @@ fun GalleryScreen(
     onStartInternetCollabHost: (displayName: String, roomName: String, maxParticipants: Int, pin: String) -> Unit,
     onJoinInternetCollabRoom: (displayName: String, roomCode: String, pin: String) -> Unit,
     onStartLanCollabHost: (displayName: String, roomName: String, maxParticipants: Int, port: Int, pin: String) -> Unit,
-    onJoinLanCollabRoom: (displayName: String, hostAddress: String, port: Int, pin: String) -> Unit
+    onJoinLanCollabRoom: (displayName: String, hostAddress: String, port: Int, pin: String) -> Unit,
+    onImportCommunityRemix: (ProjectDocument) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
@@ -142,6 +146,7 @@ fun GalleryScreen(
     var showSPenDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showCollabDialog by remember { mutableStateOf(false) }
+    var showCommunityDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ProjectSummary?>(null) }
@@ -193,6 +198,12 @@ fun GalleryScreen(
                                 StudioSurfaceButton(
                                     onClick = { showCollabDialog = true },
                                     icon = Icons.Outlined.Groups,
+                                    height = 36.dp,
+                                    contentPaddingHorizontal = 9.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showCommunityDialog = true },
+                                    icon = Icons.Outlined.Public,
                                     height = 36.dp,
                                     contentPaddingHorizontal = 9.dp
                                 )
@@ -290,6 +301,12 @@ fun GalleryScreen(
                                 contentPaddingHorizontal = 9.dp
                             )
                             StudioSurfaceButton(
+                                onClick = { showCommunityDialog = true },
+                                icon = Icons.Outlined.Public,
+                                height = 36.dp,
+                                contentPaddingHorizontal = 9.dp
+                            )
+                            StudioSurfaceButton(
                                 onClick = { showLanguageDialog = true },
                                 icon = Icons.Outlined.Language,
                                 label = state.spenSettings.language.code.uppercase(),
@@ -372,6 +389,11 @@ fun GalleryScreen(
                                     icon = Icons.Outlined.Groups,
                                     height = 36.dp,
                                     contentPaddingHorizontal = 9.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showCommunityDialog = true },
+                                    icon = Icons.Outlined.Public,
+                                    height = 40.dp
                                 )
                                 StudioSurfaceButton(
                                     onClick = { showLanguageDialog = true },
@@ -483,6 +505,13 @@ fun GalleryScreen(
                                 onClick = { showCollabDialog = true },
                                 icon = Icons.Outlined.Groups,
                                 label = s.collab.button,
+                                height = 42.dp
+                            )
+
+                            StudioSurfaceButton(
+                                onClick = { showCommunityDialog = true },
+                                icon = Icons.Outlined.Public,
+                                label = "Topluluk",
                                 height = 42.dp
                             )
 
@@ -744,6 +773,18 @@ fun GalleryScreen(
             onUpdateMaxParticipants = {},
             onLeaveOrStop = {},
             onDismiss = { showCollabDialog = false }
+        )
+    }
+
+    if (showCommunityDialog) {
+        CommunityDialog(
+            settings = state.spenSettings,
+            onUpdateSettings = onUpdateSPenSettings,
+            onImportRemix = { doc ->
+                showCommunityDialog = false
+                onImportCommunityRemix(doc)
+            },
+            onDismiss = { showCommunityDialog = false }
         )
     }
 }

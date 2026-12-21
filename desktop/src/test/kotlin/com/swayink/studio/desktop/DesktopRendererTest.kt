@@ -239,14 +239,37 @@ class DesktopRendererTest {
             ).first
         )
 
+        val swingMotion = LayerMotion(
+            effects = listOf(LayerTransformEffect(type = MotionEffectType.SWING, enabled = true, intensity = 12f))
+        )
+        val swingStaticLayer = staticLayer.copy(motion = swingMotion)
+        assertEquals(
+            com.swayink.studio.core.engine.LayerAnimationKind.STATIC,
+            com.swayink.studio.core.engine.LayerRenderCacheSupport.classifyLayerAnimation(swingStaticLayer)
+        )
+
         val wiggleStroke = staticStroke.copy(brushType = BrushType.WIGGLE_INK)
         val boilLayer = DrawingLayer(name = "Boil", strokes = listOf(wiggleStroke))
         assertEquals(
-            com.swayink.studio.core.engine.LayerAnimationKind.FULL_LOOP,
+            com.swayink.studio.core.engine.LayerAnimationKind.BOIL_ONLY,
             com.swayink.studio.core.engine.LayerRenderCacheSupport.classifyLayerAnimation(boilLayer)
         )
+        val distinctBoilBuckets = (0 until 40).map { i ->
+            com.swayink.studio.core.engine.LayerRenderCacheSupport.quantizeLayerTime(
+                boilLayer,
+                i * 0.05f,
+                4.0f
+            ).first
+        }.toSet()
+        assertTrue("Expected <= 4 boil buckets for WIGGLE_INK, got $distinctBoilBuckets", distinctBoilBuckets.size <= 4)
 
-        val doc = ProjectDocument(
+        val neonLayer = DrawingLayer(name = "Neon", strokes = listOf(staticStroke.copy(brushType = BrushType.ELECTRIC_NEON)))
+        assertEquals(
+            com.swayink.studio.core.engine.LayerAnimationKind.FULL_LOOP,
+            com.swayink.studio.core.engine.LayerRenderCacheSupport.classifyLayerAnimation(neonLayer)
+        )
+
+        val docBase = ProjectDocument(
             id = "cache-test",
             name = "Cache Test",
             canvasWidth = 320,
@@ -254,6 +277,14 @@ class DesktopRendererTest {
             frames = listOf(AnimationFrame(layers = listOf(staticLayer, boilLayer))),
             activeLayerId = boilLayer.id
         )
+        val nextLayer = boilLayer.copy(
+            strokes = boilLayer.strokes + staticStroke.copy(id = "s-2", brushType = BrushType.WIGGLE_INK, seed = 2)
+        )
+        val key1 = com.swayink.studio.core.engine.LayerRenderCacheSupport.buildKey(docBase, boilLayer, 0)
+        val key2 = com.swayink.studio.core.engine.LayerRenderCacheSupport.buildKey(docBase, nextLayer, 0)
+        assertTrue(com.swayink.studio.core.engine.LayerRenderCacheSupport.canIncrementallyAppend(key1, key2))
+
+        val doc = docBase
         val renderer = DesktopSceneRenderer()
         val s1 = Surface.makeRasterN32Premul(doc.canvasWidth, doc.canvasHeight)
         val s2 = Surface.makeRasterN32Premul(doc.canvasWidth, doc.canvasHeight)
@@ -264,9 +295,16 @@ class DesktopRendererTest {
                 timeSec = 0.25f,
                 options = DesktopSceneRenderOptions()
             )
+            val docAppended = doc.copy(frames = listOf(AnimationFrame(layers = listOf(staticLayer, nextLayer))))
+            renderer.renderScene(
+                canvas = s1.canvas,
+                document = docAppended,
+                timeSec = 0.25f,
+                options = DesktopSceneRenderOptions()
+            )
             renderer.renderScene(
                 canvas = s2.canvas,
-                document = doc,
+                document = docAppended,
                 timeSec = 0.25f,
                 options = DesktopSceneRenderOptions(bypassLayerCache = true)
             )

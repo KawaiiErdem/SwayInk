@@ -110,6 +110,8 @@ fun main() {
             Crossfade(targetState = editorState.document != null) { inEditor ->
                 if (!inEditor) {
                     DesktopGalleryScreen(
+                        controller = controller,
+                        settings = settings,
                         galleryState = galleryState,
                         themePreset = settings.themePreset,
                         darkTheme = settings.darkTheme,

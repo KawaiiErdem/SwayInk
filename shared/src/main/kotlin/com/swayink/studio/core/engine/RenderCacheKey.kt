@@ -21,20 +21,36 @@ data class LayerBakeKey(
     val lastStrokePoints: Int,
     val opacity: Float,
     val blendMode: LayerBlendMode,
-    val motion: LayerMotion,
+    val boilEnabled: Boolean,
+    val boilAmplitude: Float,
+    val boilFps: Int,
+    val boilLoopFrames: Int,
     val image: LayerImage?,
     val timeBucket: Int
 )
 
 object LayerRenderCacheSupport {
 
+    fun usesContinuousLoopPhase(brushType: BrushType): Boolean = when (brushType) {
+        BrushType.WAVE_LIQUID,
+        BrushType.PULSE_BREATH,
+        BrushType.FRAME_ECHO,
+        BrushType.ELECTRIC_NEON,
+        BrushType.SPARKLE_DUST,
+        BrushType.CHROMATIC_FLOW,
+        BrushType.BUBBLE_POP,
+        BrushType.MARCHING_STITCH,
+        BrushType.FLAME_EMBER,
+        BrushType.ORBIT_RIBBON -> true
+        else -> false
+    }
+
     fun classifyLayerAnimation(layer: DrawingLayer): LayerAnimationKind {
-        if (layer.motion.hasAnyMotion) return LayerAnimationKind.FULL_LOOP
-        var hasBoil = false
+        var hasBoil = layer.motion.boilEnabled && layer.motion.boilAmplitude > 0.01f
         for (stroke in layer.strokes) {
             if (stroke.isEraser) continue
+            if (usesContinuousLoopPhase(stroke.brushType)) return LayerAnimationKind.FULL_LOOP
             val spec = BrushCatalog.spec(stroke.brushType)
-            if (spec.isAnimated) return LayerAnimationKind.FULL_LOOP
             if (spec.baseBoilPx * stroke.wiggleIntensity > 0.01f) {
                 hasBoil = true
             }
@@ -55,7 +71,9 @@ object LayerRenderCacheSupport {
                 for (stroke in layer.strokes) {
                     if (stroke.isEraser) continue
                     val spec = BrushCatalog.spec(stroke.brushType)
-                    if (spec.baseBoilPx * stroke.wiggleIntensity > 0.01f) {
+                    val strokeBoil = spec.baseBoilPx * stroke.wiggleIntensity
+                    val layerBoil = if (layer.motion.boilEnabled) layer.motion.boilAmplitude else 0f
+                    if (strokeBoil + layerBoil > 0.01f) {
                         if (commonSpeed == null) {
                             commonSpeed = stroke.animSpeed
                         } else if (kotlin.math.abs(commonSpeed - stroke.animSpeed) > 0.02f) {
@@ -66,7 +84,8 @@ object LayerRenderCacheSupport {
                 }
                 if (uniformSpeed) {
                     val speed = commonSpeed ?: 1f
-                    val boilFps = (8f * speed).roundToInt().coerceIn(1, 30)
+                    val baseFps = if (layer.motion.boilEnabled) layer.motion.boilFps else 8
+                    val boilFps = (baseFps * speed).roundToInt().coerceIn(1, 30)
                     val loopFrames = layer.motion.boilLoopFrames.coerceAtLeast(2)
                     val rawFrame = floor(timeSec * boilFps).toInt()
                     val bucket = ((rawFrame % loopFrames) + loopFrames) % loopFrames
@@ -78,6 +97,21 @@ object LayerRenderCacheSupport {
             }
             LayerAnimationKind.FULL_LOOP -> quantizeLoop(timeSec, loopDurationSec)
         }
+    }
+
+    fun canIncrementallyAppend(prev: LayerBakeKey, next: LayerBakeKey): Boolean {
+        return prev.projectId == next.projectId &&
+            prev.canvasWidth == next.canvasWidth &&
+            prev.canvasHeight == next.canvasHeight &&
+            prev.layerId == next.layerId &&
+            prev.timeBucket == next.timeBucket &&
+            prev.strokeCount + 1 == next.strokeCount &&
+            prev.firstStrokeId == next.firstStrokeId &&
+            prev.image == next.image &&
+            prev.boilEnabled == next.boilEnabled &&
+            prev.boilAmplitude == next.boilAmplitude &&
+            prev.boilFps == next.boilFps &&
+            prev.boilLoopFrames == next.boilLoopFrames
     }
 
     private fun quantizeLoop(timeSec: Float, loopDurationSec: Float): Pair<Int, Float> {
@@ -108,7 +142,10 @@ object LayerRenderCacheSupport {
             lastStrokePoints = last?.points?.size ?: 0,
             opacity = layer.opacity,
             blendMode = layer.blendMode,
-            motion = layer.motion,
+            boilEnabled = layer.motion.boilEnabled,
+            boilAmplitude = layer.motion.boilAmplitude,
+            boilFps = layer.motion.boilFps,
+            boilLoopFrames = layer.motion.boilLoopFrames,
             image = layer.image,
             timeBucket = timeBucket
         )

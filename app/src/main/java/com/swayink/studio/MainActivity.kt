@@ -174,6 +174,12 @@ class MainActivity : ComponentActivity() {
                                 }
                                 activeProjectId = newId
                             }
+                        },
+                        onImportCommunityRemix = { remoteDoc ->
+                            galleryViewModel.importCommunityRemix(remoteDoc) { newId ->
+                                editorViewModel.loadProject(newId)
+                                activeProjectId = newId
+                            }
                         }
                     )
                 } else {

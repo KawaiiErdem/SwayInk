@@ -1,5 +1,6 @@
 package com.swayink.studio.desktop
 
+import com.swayink.studio.community.CommunitySession
 import com.swayink.studio.core.collab.CollabAssetSanitizer
 import com.swayink.studio.core.collab.CollabConnectOutcome
 import com.swayink.studio.core.collab.CollabConnectionMode
@@ -43,6 +44,7 @@ import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.core.engine.newStudioId
 import com.swayink.studio.export.ExportConfig
 import com.swayink.studio.export.ExportFormat
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1060,6 +1062,87 @@ class DesktopStudioController {
     fun setUpdateRepoSlug(slug: String) {
         _settings.update { it.copy(updateRepoSlug = slug.trim()) }
         persistSettingsDebounced()
+    }
+
+    // ---- Community (Supabase + Gemini Moderation) ----
+
+    fun saveCommunityConfig(supabaseUrl: String, anonKey: String) {
+        _settings.update {
+            it.copy(
+                communitySupabaseUrl = supabaseUrl.trim().trimEnd('/'),
+                communitySupabaseAnonKey = anonKey.trim()
+            )
+        }
+        persistSettingsDebounced()
+    }
+
+    fun saveCommunitySession(session: CommunitySession) {
+        _settings.update {
+            it.copy(
+                communityAccessToken = session.accessToken,
+                communityRefreshToken = session.refreshToken,
+                communityUserId = session.userId,
+                communityDisplayName = session.displayName.trim().take(32),
+                communityEmail = session.email.trim(),
+                communityIsAnonymous = session.isAnonymous
+            )
+        }
+        persistSettingsDebounced()
+    }
+
+    fun clearCommunitySession() {
+        _settings.update {
+            it.copy(
+                communityAccessToken = "",
+                communityRefreshToken = "",
+                communityUserId = "",
+                communityEmail = "",
+                communityIsAnonymous = true
+            )
+        }
+        persistSettingsDebounced()
+    }
+
+    fun importCommunityRemix(remoteDoc: ProjectDocument, onOpened: () -> Unit = {}) {
+        scope.launch {
+            val freshDoc = remoteDoc.copy(
+                id = newStudioId(),
+                name = "${remoteDoc.name.ifBlank { "Remix" }} (Remix)".take(60),
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+            val saved = withContext(Dispatchers.IO) {
+                val thumb = renderer.renderThumbnailPngBytes(freshDoc, maxDimension = 480)
+                storage.saveProject(freshDoc, thumb)
+            }
+            refreshProjects()
+            openProject(saved.id)
+            onOpened()
+        }
+    }
+
+    suspend fun exportBytesForCommunity(
+        document: ProjectDocument,
+        asGif: Boolean,
+        timeSec: Float,
+        includeProjectJson: Boolean
+    ): Pair<ByteArray, String?> = withContext(Dispatchers.IO) {
+        val maxDim = if (asGif) 720 else 1280
+        val maxEdge = maxOf(document.canvasWidth, document.canvasHeight).coerceAtLeast(1)
+        val scalePct = ((maxDim.toFloat() / maxEdge.toFloat()) * 100f).roundToInt().coerceIn(25, 100)
+        val cfg = ExportConfig(
+            format = if (asGif) ExportFormat.GIF else ExportFormat.PNG,
+            scalePercent = scalePct,
+            fps = 10,
+            includeTransparency = false
+        )
+        val media = renderer.exportToBytes(document, cfg, timeSec)
+        val projJson = if (includeProjectJson) {
+            runCatching { DesktopJson.codec.encodeToString(document) }.getOrNull()
+        } else {
+            null
+        }
+        media to projJson
     }
 
     fun checkForUpdates(silent: Boolean = false) {

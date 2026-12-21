@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GridOn
@@ -133,16 +134,18 @@ fun DesktopEditorScreen(
     var showCollabDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showPublishCommunityDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(
         showRenameDialog,
         showExportDialog,
         showCollabDialog,
         showThemeDialog,
-        showLanguageDialog
+        showLanguageDialog,
+        showPublishCommunityDialog
     ) {
         onModalDialogChanged(
-            showRenameDialog || showExportDialog || showCollabDialog || showThemeDialog || showLanguageDialog
+            showRenameDialog || showExportDialog || showCollabDialog || showThemeDialog || showLanguageDialog || showPublishCommunityDialog
         )
     }
 
@@ -365,6 +368,13 @@ fun DesktopEditorScreen(
                 StudioSurfaceButton(
                     onClick = { showLanguageDialog = true },
                     icon = Icons.Outlined.Language,
+                    height = 36.dp
+                )
+
+                StudioSurfaceButton(
+                    onClick = { showPublishCommunityDialog = true },
+                    icon = Icons.Outlined.CloudUpload,
+                    label = "Paylaş",
                     height = 36.dp
                 )
 
@@ -742,6 +752,16 @@ fun DesktopEditorScreen(
             onDismiss = { showLanguageDialog = false }
         )
     }
+
+    if (showPublishCommunityDialog) {
+        DesktopPublishCommunityDialog(
+            controller = controller,
+            document = doc,
+            settings = settings,
+            currentTimeSec = currentRenderTimeProvider(),
+            onDismiss = { showPublishCommunityDialog = false }
+        )
+    }
 }
 
 private suspend fun pickDesktopImageFile(title: String): File? = withContext(Dispatchers.IO) {
@@ -807,7 +827,6 @@ private fun DesktopCanvasLayer(
     val cs = MaterialTheme.colorScheme
     val density = LocalDensity.current.density
     val coroutineScope = rememberCoroutineScope()
-    val collabLive by controller.collabLiveState.collectAsState()
     val activeLayer = doc.activeLayer()
 
     var liveStroke by remember { mutableStateOf<Stroke?>(null) }
@@ -823,21 +842,8 @@ private fun DesktopCanvasLayer(
     val latestOnTransform by rememberUpdatedState(onViewportTransform)
     val latestDensity by rememberUpdatedState(density)
 
-    val smoothedCursors = remember { HashMap<String, FloatArray>() }
-    val remoteAnimTickState = remember { mutableStateOf(0) }
-
     LaunchedEffect(editorState.assetRevision) {
         uiRenderer.clearLayerCache()
-    }
-
-    LaunchedEffect(collabLive.remoteCursors.isNotEmpty() || collabLive.remoteLiveStrokes.isNotEmpty(), editorState.isPlaying) {
-        if (!editorState.isPlaying && (collabLive.remoteCursors.isNotEmpty() || collabLive.remoteLiveStrokes.isNotEmpty())) {
-            while (isActive) {
-                withFrameNanos {
-                    remoteAnimTickState.value = remoteAnimTickState.value + 1
-                }
-            }
-        }
     }
 
     DisposableEffect(doc.id) {
@@ -1122,6 +1128,54 @@ private fun DesktopCanvasLayer(
                 }
             }
     ) {
+        DesktopCanvasDrawSurface(
+            controller = controller,
+            doc = doc,
+            editorState = editorState,
+            activeLayer = activeLayer,
+            uiRenderer = uiRenderer,
+            playbackClockState = playbackClockState,
+            zoom = zoom,
+            panX = panX,
+            panY = panY,
+            liveStroke = liveStroke,
+            liveStrokeLayerId = liveStrokeLayerId,
+            hoverScreenPos = hoverScreenPos
+        )
+    }
+}
+
+@Composable
+private fun DesktopCanvasDrawSurface(
+    controller: DesktopStudioController,
+    doc: com.swayink.studio.core.engine.ProjectDocument,
+    editorState: DesktopEditorUiState,
+    activeLayer: com.swayink.studio.core.engine.DrawingLayer?,
+    uiRenderer: DesktopSceneRenderer,
+    playbackClockState: androidx.compose.runtime.State<Float>,
+    zoom: Float,
+    panX: Float,
+    panY: Float,
+    liveStroke: Stroke?,
+    liveStrokeLayerId: String?,
+    hoverScreenPos: Offset?
+) {
+    val cs = MaterialTheme.colorScheme
+    val collabLive by controller.collabLiveState.collectAsState()
+    val smoothedCursors = remember { HashMap<String, FloatArray>() }
+    val remoteAnimTickState = remember { mutableStateOf(0) }
+
+    LaunchedEffect(collabLive.remoteCursors.isNotEmpty() || collabLive.remoteLiveStrokes.isNotEmpty(), editorState.isPlaying) {
+        if (!editorState.isPlaying && (collabLive.remoteCursors.isNotEmpty() || collabLive.remoteLiveStrokes.isNotEmpty())) {
+            while (isActive) {
+                withFrameNanos {
+                    remoteAnimTickState.value = remoteAnimTickState.value + 1
+                }
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val _assetRev = editorState.assetRevision
             val _remoteTick = remoteAnimTickState.value

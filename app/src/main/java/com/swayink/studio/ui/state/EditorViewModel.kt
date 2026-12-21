@@ -57,6 +57,12 @@ import com.swayink.studio.export.ExportConfig
 import com.swayink.studio.export.ExportFormat
 import com.swayink.studio.export.ExportState
 import com.swayink.studio.export.MediaExportManager
+import com.swayink.studio.data.StudioJson
+import com.swayink.studio.export.GifEncoder
+import kotlinx.serialization.encodeToString
+import java.io.ByteArrayOutputStream
+import android.graphics.Bitmap
+import kotlin.math.roundToInt
 import com.swayink.studio.renderer.CanvasSceneRenderer
 import com.swayink.studio.renderer.ProjectImageCache
 import kotlinx.coroutines.Dispatchers
@@ -856,6 +862,72 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun triggerPhotoPicker() {
         _uiState.update { it.copy(requestPhotoPickerTrigger = it.requestPhotoPickerTrigger + 1) }
+    }
+
+    suspend fun exportBytesForCommunity(
+        asGif: Boolean,
+        includeProjectJson: Boolean
+    ): Pair<ByteArray, String?> = withContext(Dispatchers.IO) {
+        val doc = _uiState.value.document
+        if (doc.id.isEmpty()) return@withContext ByteArray(0) to null
+        val maxEdge = maxOf(doc.canvasWidth, doc.canvasHeight).coerceAtLeast(1)
+        val maxDim = if (asGif) 720 else 1280
+        val scale = (maxDim.toFloat() / maxEdge.toFloat()).coerceAtMost(1f)
+        val outW = (doc.canvasWidth * scale).roundToInt().coerceAtLeast(1)
+        val outH = (doc.canvasHeight * scale).roundToInt().coerceAtLeast(1)
+        val exportDoc = doc.copy(
+            transparentBackground = false,
+            backgroundColor = if (doc.transparentBackground) 0xFFFFFFFF.toInt() else doc.backgroundColor
+        )
+        val mediaBytes = if (asGif) {
+            val fps = 10
+            val duration = exportDoc.loopDurationSec.coerceAtLeast(0.5f)
+            val totalFrames = maxOf(1, (duration * fps).roundToInt())
+            val delayMs = (1000f / fps).roundToInt().coerceAtLeast(20)
+            val encoder = GifEncoder(outW, outH, transparentEnabled = false)
+            encoder.writeHeader()
+            val pixels = IntArray(outW * outH)
+            for (f in 0 until totalFrames) {
+                val t = (f.toFloat() / totalFrames.toFloat()) * duration
+                val frameIdx = if (exportDoc.frames.size > 1) {
+                    ((t / duration) * exportDoc.frames.size).toInt() % exportDoc.frames.size
+                } else {
+                    0
+                }
+                val bmp = renderer.renderFrameToBitmap(exportDoc, frameIdx, t, outW, outH, showCheckerboard = false)
+                try {
+                    bmp.getPixels(pixels, 0, outW, 0, 0, outW, outH)
+                    encoder.addFrame(pixels, delayMs)
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            val bos = ByteArrayOutputStream()
+            encoder.finish(bos)
+            bos.toByteArray()
+        } else {
+            val bmp = renderer.renderFrameToBitmap(
+                exportDoc,
+                exportDoc.activeFrameIndex,
+                _uiState.value.currentTimeSec,
+                outW,
+                outH,
+                showCheckerboard = false
+            )
+            try {
+                val bos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.PNG, 95, bos)
+                bos.toByteArray()
+            } finally {
+                bmp.recycle()
+            }
+        }
+        val projJson = if (includeProjectJson) {
+            runCatching { StudioJson.codec.encodeToString(doc) }.getOrNull()
+        } else {
+            null
+        }
+        mediaBytes to projJson
     }
 
     fun importPhotoToNewLayer(uri: Uri, layerName: String = "Fotoğraf Katmanı") {

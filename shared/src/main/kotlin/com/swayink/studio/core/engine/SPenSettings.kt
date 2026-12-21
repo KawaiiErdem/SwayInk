@@ -113,10 +113,20 @@ data class SPenSettings(
     val savedRecentColors: List<Int> = emptyList(),
     val savedActiveColorArgb: Int? = null,
     val hasSeenBrandStylusGuide: Boolean = false,
-    val collabDisplayName: String = ""
+    val collabDisplayName: String = "",
+    val communitySupabaseUrl: String = DEFAULT_COMMUNITY_SUPABASE_URL,
+    val communitySupabaseAnonKey: String = DEFAULT_COMMUNITY_SUPABASE_ANON_KEY,
+    val communityAccessToken: String = "",
+    val communityRefreshToken: String = "",
+    val communityUserId: String = "",
+    val communityDisplayName: String = "",
+    val communityEmail: String = "",
+    val communityIsAnonymous: Boolean = true
 ) {
     companion object {
         const val DEFAULT_UPDATE_REPO = "KawaiiErdem/SwayInk"
+        const val DEFAULT_COMMUNITY_SUPABASE_URL = ""
+        const val DEFAULT_COMMUNITY_SUPABASE_ANON_KEY = ""
 
         fun defaultRadialSlots(): List<RadialMenuSlotAction> = listOf(
             RadialMenuSlotAction.BRUSH,
