@@ -81,16 +81,20 @@ Deno.serve(async (req: Request) => {
   if (!supabaseUrl || !serviceKey || !anonKey) {
     return jsonResponse(500, { ok: false, message: "Sunucu Supabase yapilandirmasi eksik." });
   }
+  if (!geminiKey) {
+    return jsonResponse(500, { ok: false, message: "Sunucu GEMINI_API_KEY yapilandirmasi eksik." });
+  }
 
   const authHeader = req.headers.get("Authorization") ?? "";
   if (!authHeader.startsWith("Bearer ")) {
     return jsonResponse(401, { ok: false, message: "Oturum dogrulanamadi." });
   }
 
+  const jwt = authHeader.slice("Bearer ".length).trim();
   const userClient = createClient(supabaseUrl, anonKey, {
     global: { headers: { Authorization: authHeader } },
   });
-  const { data: authData, error: authErr } = await userClient.auth.getUser();
+  const { data: authData, error: authErr } = await userClient.auth.getUser(jwt);
   if (authErr || !authData?.user) {
     return jsonResponse(401, { ok: false, message: "Gecersiz veya suresi dolmus oturum." });
   }

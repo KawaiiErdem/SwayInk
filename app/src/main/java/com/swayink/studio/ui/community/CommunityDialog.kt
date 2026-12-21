@@ -106,8 +106,10 @@ fun CommunityDialog(
     val scope = rememberCoroutineScope()
     val client = remember { CommunityClient() }
 
-    val config = remember(settings.communitySupabaseUrl, settings.communitySupabaseAnonKey) {
-        CommunityConfig(settings.communitySupabaseUrl, settings.communitySupabaseAnonKey)
+    val resolvedUrl = settings.resolvedCommunitySupabaseUrl()
+    val resolvedAnonKey = settings.resolvedCommunitySupabaseAnonKey()
+    val config = remember(resolvedUrl, resolvedAnonKey) {
+        CommunityConfig(resolvedUrl, resolvedAnonKey)
     }
     var session by remember(
         settings.communityAccessToken,
@@ -364,8 +366,8 @@ fun CommunityDialog(
     }
 
     if (showServerDialog) {
-        var urlText by remember { mutableStateOf(settings.communitySupabaseUrl) }
-        var keyText by remember { mutableStateOf(settings.communitySupabaseAnonKey) }
+        var urlText by remember { mutableStateOf(settings.resolvedCommunitySupabaseUrl()) }
+        var keyText by remember { mutableStateOf(settings.resolvedCommunitySupabaseAnonKey()) }
         Dialog(onDismissRequest = { showServerDialog = false }) {
             Surface(shape = RoundedCornerShape(20.dp), color = cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -745,8 +747,10 @@ fun PublishCommunityDialog(
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val client = remember { CommunityClient() }
-    val config = remember(settings.communitySupabaseUrl, settings.communitySupabaseAnonKey) {
-        CommunityConfig(settings.communitySupabaseUrl, settings.communitySupabaseAnonKey)
+    val resolvedUrl = settings.resolvedCommunitySupabaseUrl()
+    val resolvedAnonKey = settings.resolvedCommunitySupabaseAnonKey()
+    val config = remember(resolvedUrl, resolvedAnonKey) {
+        CommunityConfig(resolvedUrl, resolvedAnonKey)
     }
 
     var title by remember { mutableStateOf(document.name.take(80)) }

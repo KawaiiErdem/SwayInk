@@ -71,11 +71,14 @@ class CommunityClient {
     }
 
     private fun baseHeaders(config: CommunityConfig, bearerToken: String? = null): Map<String, String> {
-        val token = bearerToken?.takeIf { it.isNotBlank() } ?: config.anonKey.trim()
-        return mapOf(
-            "apikey" to config.anonKey.trim(),
-            "Authorization" to "Bearer $token"
-        )
+        val anonKey = config.anonKey.trim()
+        val headers = mutableMapOf("apikey" to anonKey)
+        val bearer = bearerToken?.takeIf { it.isNotBlank() }
+            ?: anonKey.takeIf { it.startsWith("eyJ") }
+        if (bearer != null) {
+            headers["Authorization"] = "Bearer $bearer"
+        }
+        return headers
     }
 
     private fun extractErrorMessage(raw: String, fallback: String): String {

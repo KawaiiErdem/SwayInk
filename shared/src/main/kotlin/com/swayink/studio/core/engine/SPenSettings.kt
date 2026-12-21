@@ -123,10 +123,16 @@ data class SPenSettings(
     val communityEmail: String = "",
     val communityIsAnonymous: Boolean = true
 ) {
+    fun resolvedCommunitySupabaseUrl(): String =
+        communitySupabaseUrl.ifBlank { DEFAULT_COMMUNITY_SUPABASE_URL }
+
+    fun resolvedCommunitySupabaseAnonKey(): String =
+        communitySupabaseAnonKey.ifBlank { DEFAULT_COMMUNITY_SUPABASE_ANON_KEY }
+
     companion object {
         const val DEFAULT_UPDATE_REPO = "KawaiiErdem/SwayInk"
-        const val DEFAULT_COMMUNITY_SUPABASE_URL = ""
-        const val DEFAULT_COMMUNITY_SUPABASE_ANON_KEY = ""
+        const val DEFAULT_COMMUNITY_SUPABASE_URL = "https://vmfqprydcdcflbhpzaeu.supabase.co"
+        const val DEFAULT_COMMUNITY_SUPABASE_ANON_KEY = "sb_publishable_96ESSGt9pNWEN19runAenQ_Mc5DKtFD"
 
         fun defaultRadialSlots(): List<RadialMenuSlotAction> = listOf(
             RadialMenuSlotAction.BRUSH,

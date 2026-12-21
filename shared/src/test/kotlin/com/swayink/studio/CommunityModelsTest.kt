@@ -5,6 +5,7 @@ import com.swayink.studio.community.CommunityConfig
 import com.swayink.studio.community.CommunityPost
 import com.swayink.studio.community.CommunityPublishResult
 import com.swayink.studio.community.CommunityTextPreFilter
+import com.swayink.studio.core.engine.SPenSettings
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -67,5 +68,21 @@ class CommunityModelsTest {
         assertTrue(publishRes.ok)
         assertEquals("published", publishRes.status)
         assertEquals("p-1", publishRes.post?.id)
+    }
+
+    @Test
+    fun spenSettingsFallsBackToDefaultCommunityServerWhenBlank() {
+        val blank = SPenSettings(communitySupabaseUrl = "", communitySupabaseAnonKey = "")
+        assertTrue(blank.resolvedCommunitySupabaseUrl().startsWith("https://"))
+        assertTrue(blank.resolvedCommunitySupabaseAnonKey().isNotBlank())
+        assertEquals(SPenSettings.DEFAULT_COMMUNITY_SUPABASE_URL, blank.resolvedCommunitySupabaseUrl())
+        assertEquals(SPenSettings.DEFAULT_COMMUNITY_SUPABASE_ANON_KEY, blank.resolvedCommunitySupabaseAnonKey())
+
+        val custom = SPenSettings(
+            communitySupabaseUrl = "https://custom.supabase.co",
+            communitySupabaseAnonKey = "sb_publishable_custom"
+        )
+        assertEquals("https://custom.supabase.co", custom.resolvedCommunitySupabaseUrl())
+        assertEquals("sb_publishable_custom", custom.resolvedCommunitySupabaseAnonKey())
     }
 }

@@ -247,3 +247,19 @@ create policy "reports_insert_own"
     on public.community_reports for insert
     to authenticated
     with check (auth.uid() = reporter_id);
+
+-- 9. Explicit table privileges (least-privilege; required on newer Supabase Postgres defaults)
+grant usage on schema public to anon, authenticated, service_role;
+
+grant select on public.profiles, public.community_posts, public.community_comments to anon, authenticated;
+grant insert, update on public.profiles to authenticated;
+grant select, insert, delete on public.community_likes to authenticated;
+grant insert on public.community_reports to authenticated;
+
+grant select, insert, update, delete on
+    public.profiles,
+    public.community_posts,
+    public.community_likes,
+    public.community_comments,
+    public.community_reports
+    to service_role;

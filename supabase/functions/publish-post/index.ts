@@ -150,10 +150,11 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(401, { ok: false, message: "Oturum dogrulanamadi." });
   }
 
+  const jwt = authHeader.slice("Bearer ".length).trim();
   const userClient = createClient(supabaseUrl, anonKey, {
     global: { headers: { Authorization: authHeader } },
   });
-  const { data: authData, error: authErr } = await userClient.auth.getUser();
+  const { data: authData, error: authErr } = await userClient.auth.getUser(jwt);
   if (authErr || !authData?.user) {
     return jsonResponse(401, { ok: false, message: "Gecersiz veya suresi dolmus oturum." });
   }
