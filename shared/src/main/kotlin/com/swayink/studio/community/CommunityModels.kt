@@ -49,6 +49,10 @@ data class CommunityPost(
     @SerialName("reports_count") val reportsCount: Int = 0,
     val status: String = "published",
     @SerialName("moderation_reason") val moderationReason: String? = null,
+    @SerialName("is_template") val isTemplate: Boolean = false,
+    @SerialName("template_category") val templateCategory: String? = null,
+    @SerialName("template_status") val templateStatus: String = "none",
+    @SerialName("template_reason_tr") val templateReasonTr: String? = null,
     @SerialName("created_at") val createdAt: String = ""
 )
 
@@ -67,8 +71,34 @@ data class CommunityComment(
 data class CommunityPublishResult(
     val ok: Boolean = false,
     val status: String = "",
+    val isTemplate: Boolean = false,
+    val templateStatus: String = "none",
+    val templateCategory: String? = null,
+    val templateReasonTr: String? = null,
     val message: String = "",
     val post: CommunityPost? = null
+)
+
+@Serializable
+data class PublicCollabRoom(
+    @SerialName("room_code") val roomCode: String = "",
+    @SerialName("room_name") val roomName: String = "",
+    @SerialName("host_name") val hostName: String = "Host",
+    @SerialName("current_count") val currentCount: Int = 1,
+    @SerialName("max_participants") val maxParticipants: Int = 4,
+    @SerialName("has_pin") val hasPin: Boolean = false,
+    @SerialName("canvas_width") val canvasWidth: Int = 1920,
+    @SerialName("canvas_height") val canvasHeight: Int = 1080,
+    @SerialName("expires_at") val expiresAt: String = ""
+)
+
+@Serializable
+data class PublicRoomCreateResult(
+    val ok: Boolean = false,
+    val roomCode: String = "",
+    val hostSecret: String = "",
+    val expiresAt: String = "",
+    val message: String = ""
 )
 
 @Serializable

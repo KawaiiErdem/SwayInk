@@ -136,8 +136,8 @@ fun main() {
                         onDownloadAndApplyUpdate = { controller.downloadAndApplyUpdate() },
                         onStartLanDiscovery = { controller.startLanDiscovery() },
                         onStopLanDiscovery = { controller.stopLanDiscovery() },
-                        onHostInternetCollab = { name, maxP, pin ->
-                            controller.hostInternetCollabFromGallery(name, maxP, pin)
+                        onHostInternetCollab = { name, maxP, pin, isPublic ->
+                            controller.hostInternetCollabFromGallery(name, maxP, pin, isPublic)
                         },
                         onJoinInternetCollab = { code, name, pin ->
                             controller.joinInternetCollabFromGallery(code, name, pin)

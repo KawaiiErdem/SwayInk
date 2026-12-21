@@ -140,11 +140,11 @@ class MainActivity : ComponentActivity() {
                         onCollabDiscoveryActive = { active ->
                             editorViewModel.setCollabDiscoveryActive(active)
                         },
-                        onStartInternetCollabHost = { displayName, roomName, maxParticipants, pin ->
+                        onStartInternetCollabHost = { displayName, roomName, maxParticipants, pin, isPublic ->
                             val cleanTitle = roomName.trim().ifBlank { "Co-Draw" }
                             galleryViewModel.createProject(cleanTitle, 1920, 1200, 0xFFFCF9F2.toInt(), false) { newId ->
                                 editorViewModel.loadProject(newId) {
-                                    editorViewModel.startInternetCollabHost(displayName, cleanTitle, maxParticipants, pin)
+                                    editorViewModel.startInternetCollabHost(displayName, cleanTitle, maxParticipants, pin, isPublic)
                                 }
                                 activeProjectId = newId
                             }
@@ -178,6 +178,16 @@ class MainActivity : ComponentActivity() {
                         onImportCommunityRemix = { remoteDoc ->
                             galleryViewModel.importCommunityRemix(remoteDoc) { newId ->
                                 editorViewModel.loadProject(newId)
+                                activeProjectId = newId
+                            }
+                        },
+                        onCreateFromTemplate = { title, pngBytes, w, h ->
+                            val safeW = w.coerceIn(512, 2048)
+                            val safeH = h.coerceIn(512, 2048)
+                            galleryViewModel.createProject(title.take(40), safeW, safeH, 0xFFFFFFFF.toInt(), false) { newId ->
+                                editorViewModel.loadProject(newId) {
+                                    editorViewModel.createTemplateLayerFromPngBytes(title, pngBytes, safeW, safeH)
+                                }
                                 activeProjectId = newId
                             }
                         }

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
@@ -45,10 +46,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +64,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.swayink.studio.community.CommunityClient
+import com.swayink.studio.community.CommunityConfig
+import com.swayink.studio.community.PublicCollabRoom
 import com.swayink.studio.core.collab.CollabConnectionMode
 import com.swayink.studio.core.collab.CollabRejectReason
 import com.swayink.studio.core.collab.CollabRole
@@ -69,6 +76,7 @@ import com.swayink.studio.core.collab.DEFAULT_COLLAB_PORT
 import com.swayink.studio.core.collab.MAX_COLLAB_PARTICIPANTS
 import com.swayink.studio.core.collab.MIN_COLLAB_PARTICIPANTS
 import com.swayink.studio.core.engine.ProjectDocument
+import com.swayink.studio.core.engine.SPenSettings
 import com.swayink.studio.export.ExportConfig
 import com.swayink.studio.export.ExportFormat
 import com.swayink.studio.export.resolveExportDimensions
@@ -81,7 +89,7 @@ fun DesktopCollabDialog(
     defaultDisplayName: String,
     onStartLanDiscovery: () -> Unit,
     onStopLanDiscovery: () -> Unit,
-    onHostInternetRoom: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
+    onHostInternetRoom: (displayName: String, maxParticipants: Int, pin: String, isPublic: Boolean) -> Unit,
     onJoinInternetRoom: (roomCode: String, displayName: String, pin: String) -> Unit,
     onHostLanRoom: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
     onJoinLanRoom: (hostAddress: String, port: Int, displayName: String, pin: String) -> Unit,
@@ -111,10 +119,33 @@ fun DesktopCollabDialog(
         )
     }
     var hostPin by remember { mutableStateOf("") }
+    var hostIsPublic by remember { mutableStateOf(false) }
     var joinRoomCode by remember { mutableStateOf("") }
     var joinAddress by remember { mutableStateOf("192.168.1.") }
     var joinPin by remember { mutableStateOf("") }
     var copiedFeedback by remember { mutableStateOf(false) }
+    val roomScope = rememberCoroutineScope()
+    val publicClient = remember { CommunityClient() }
+    val publicConfig = remember {
+        CommunityConfig(SPenSettings.DEFAULT_COMMUNITY_SUPABASE_URL, SPenSettings.DEFAULT_COMMUNITY_SUPABASE_ANON_KEY)
+    }
+    var publicRooms by remember { mutableStateOf<List<PublicCollabRoom>>(emptyList()) }
+    var isLoadingPublicRooms by remember { mutableStateOf(false) }
+
+    fun refreshPublicRooms() {
+        if (!publicConfig.isConfigured) return
+        isLoadingPublicRooms = true
+        roomScope.launch {
+            publicRooms = publicClient.fetchPublicCollabRooms(publicConfig)
+            isLoadingPublicRooms = false
+        }
+    }
+
+    LaunchedEffect(connectionMode, selectedTab, collabState.isActive) {
+        if (!collabState.isActive && connectionMode == CollabConnectionMode.INTERNET_RELAY && selectedTab == 1) {
+            refreshPublicRooms()
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -448,6 +479,25 @@ fun DesktopCollabDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
+                        if (connectionMode == CollabConnectionMode.INTERNET_RELAY && publicConfig.isConfigured) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Herkese Açık (Public)", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Açık odalar listesinde görünsün, herkes katılabilsin.", color = cs.onSurfaceVariant, fontSize = 11.sp)
+                                    }
+                                    Switch(checked = hostIsPublic, onCheckedChange = { hostIsPublic = it })
+                                }
+                            }
+                        }
+
                         Text(
                             text = if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
                                 csCollab.internetReadyTip
@@ -471,7 +521,7 @@ fun DesktopCollabDialog(
                         Button(
                             onClick = {
                                 if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
-                                    onHostInternetRoom(displayName, hostMaxParticipants, hostPin)
+                                    onHostInternetRoom(displayName, hostMaxParticipants, hostPin, hostIsPublic)
                                 } else {
                                     onHostLanRoom(displayName, hostMaxParticipants, hostPin)
                                 }
@@ -493,6 +543,71 @@ fun DesktopCollabDialog(
                         }
                     } else {
                         if (connectionMode == CollabConnectionMode.INTERNET_RELAY) {
+                            if (publicConfig.isConfigured) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    StudioSectionHeader(title = "Açık Odalar (Public)")
+                                    IconButton(onClick = { refreshPublicRooms() }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Outlined.Refresh, "Yenile", tint = cs.primary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                if (isLoadingPublicRooms && publicRooms.isEmpty()) {
+                                    Surface(shape = RoundedCornerShape(14.dp), color = cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                                        Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Text("Açık odalar yükleniyor...", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                                        }
+                                    }
+                                } else if (publicRooms.isEmpty()) {
+                                    Surface(shape = RoundedCornerShape(14.dp), color = cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                                        Text(
+                                            "Şu an açık oda yok. 'Oda Aç' sekmesinde Herkese Açık seçeneğiyle ilk odayı sen açabilirsin!",
+                                            fontSize = 12.sp,
+                                            color = cs.onSurfaceVariant,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        for (room in publicRooms) {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable {
+                                                        joinRoomCode = room.roomCode
+                                                        onClearError()
+                                                        if (!room.hasPin) {
+                                                            onJoinInternetRoom(room.roomCode, displayName, "")
+                                                        }
+                                                    },
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = cs.surfaceContainerHigh
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(room.roomName, color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                                        Text("${room.hostName} • ${room.roomCode}", color = cs.onSurfaceVariant, fontSize = 11.sp)
+                                                    }
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        if (room.hasPin) {
+                                                            Icon(Icons.Outlined.Lock, csCollab.pinRequiredTag, tint = cs.tertiary, modifier = Modifier.size(15.dp))
+                                                        }
+                                                        StudioBadge(text = csCollab.participantsFmt(room.currentCount, room.maxParticipants), color = cs.primary)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             OutlinedTextField(
                                 value = joinRoomCode,
                                 onValueChange = { raw ->

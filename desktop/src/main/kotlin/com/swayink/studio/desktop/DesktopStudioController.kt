@@ -1,5 +1,7 @@
 package com.swayink.studio.desktop
 
+import com.swayink.studio.community.CommunityClient
+import com.swayink.studio.community.CommunityConfig
 import com.swayink.studio.community.CommunitySession
 import com.swayink.studio.core.collab.CollabAssetSanitizer
 import com.swayink.studio.core.collab.CollabConnectOutcome
@@ -182,6 +184,10 @@ class DesktopStudioController {
     private var collabJoinJob: Job? = null
     private var lanDiscovery: LanRoomDiscovery? = null
     private var discoveryObserverJob: Job? = null
+    private val publicRoomClient = CommunityClient()
+    private var publicRoomHostSecret: String = ""
+    private var publicRoomCode: String = ""
+    private var publicRoomHeartbeatJob: Job? = null
 
     private val remoteLiveStrokeMap = ConcurrentHashMap<String, Pair<String, Stroke>>()
     private val remoteCursorMap = ConcurrentHashMap<String, RemoteCursorState>()
@@ -1066,6 +1072,63 @@ class DesktopStudioController {
 
     // ---- Community (Supabase + Gemini Moderation) ----
 
+    fun saveTemplateCatalogUrl(url: String) {
+        _settings.update { it.copy(templateCatalogUrl = url.trim()) }
+        persistSettingsDebounced()
+    }
+
+    fun openProjectFromTemplate(title: String, pngBytes: ByteArray, width: Int, height: Int) {
+        if (pngBytes.isEmpty()) return
+        val safeW = width.coerceIn(512, 2048)
+        val safeH = height.coerceIn(512, 2048)
+        scope.launch {
+            val doc = storage.createProject(
+                name = title.take(40).ifBlank { "Şablon" },
+                width = safeW,
+                height = safeH,
+                backgroundColor = 0xFFFFFFFF.toInt(),
+                transparentBackground = false,
+                renderer = renderer
+            )
+            val tmpFile = withContext(Dispatchers.IO) {
+                File.createTempFile("swayink_tpl_", ".png").apply {
+                    writeBytes(pngBytes)
+                }
+            }
+            val imported = storage.importImageFromFile(doc.id, tmpFile)
+            tmpFile.delete()
+            val finalDoc = if (imported != null) {
+                val fitScale = minOf(
+                    (safeW * 0.9f) / imported.width.coerceAtLeast(1).toFloat(),
+                    (safeH * 0.9f) / imported.height.coerceAtLeast(1).toFloat()
+                )
+                val dw = imported.width * fitScale
+                val dh = imported.height * fitScale
+                val tplLayer = DrawingLayer(
+                    name = title.take(24).ifBlank { "Şablon" },
+                    image = LayerImage(
+                        assetFileName = imported.assetFileName,
+                        x = (safeW - dw) * 0.5f,
+                        y = (safeH - dh) * 0.5f,
+                        width = dw,
+                        height = dh,
+                        opacity = 0.9f
+                    )
+                )
+                val frame = doc.currentFrame()
+                val layers = frame.layers.toMutableList().apply { add(0, tplLayer) }
+                val updated = doc.copy(frames = listOf(frame.copy(layers = layers)))
+                val thumb = renderer.renderThumbnailPngBytes(updated, maxDimension = 480)
+                storage.saveProject(updated, thumb)
+                updated
+            } else {
+                doc
+            }
+            refreshProjects()
+            openProject(finalDoc.id)
+        }
+    }
+
     fun saveCommunityConfig(supabaseUrl: String, anonKey: String) {
         _settings.update {
             it.copy(
@@ -1236,12 +1299,13 @@ class DesktopStudioController {
     fun hostInternetCollabFromGallery(
         displayName: String,
         maxParticipants: Int = DEFAULT_COLLAB_PARTICIPANTS,
-        pin: String = ""
+        pin: String = "",
+        isPublic: Boolean = false
     ) {
         scope.launch {
             val title = "Co-Draw (${displayName.trim().ifBlank { "Host" }})"
             openBlankProjectForCollab(title)
-            hostInternetCollabRoom(displayName, maxParticipants, pin)
+            hostInternetCollabRoom(displayName, maxParticipants, pin, isPublic)
         }
     }
 
@@ -1357,7 +1421,8 @@ class DesktopStudioController {
     fun hostInternetCollabRoom(
         displayName: String,
         maxParticipants: Int = DEFAULT_COLLAB_PARTICIPANTS,
-        pin: String = ""
+        pin: String = "",
+        isPublic: Boolean = false
     ) {
         val doc = _editorState.value.document ?: return
         stopCollabSession()
@@ -1433,8 +1498,48 @@ class DesktopStudioController {
                         peers = relayHost.currentPeers(),
                         rejectReason = null,
                         connectionFailed = false,
-                        isConnecting = false
+                        isConnecting = false,
+                        isPublic = false
                     )
+                }
+                if (isPublic) {
+                    val curSettings = _settings.value
+                    val cfg = CommunityConfig(
+                        curSettings.resolvedCommunitySupabaseUrl(),
+                        curSettings.resolvedCommunitySupabaseAnonKey()
+                    )
+                    if (cfg.isConfigured) {
+                        val pubRes = publicRoomClient.publishPublicCollabRoom(
+                            config = cfg,
+                            roomCode = code,
+                            roomName = doc.name,
+                            hostName = cleanName,
+                            currentCount = relayHost.currentPeers().size.coerceAtLeast(1),
+                            maxParticipants = relayHost.maxParticipants,
+                            hasPin = pin.trim().isNotEmpty(),
+                            canvasWidth = doc.canvasWidth,
+                            canvasHeight = doc.canvasHeight
+                        )
+                        if (pubRes.ok && pubRes.hostSecret.isNotBlank()) {
+                            publicRoomCode = code
+                            publicRoomHostSecret = pubRes.hostSecret
+                            _collabState.update { it.copy(isPublic = true) }
+                            publicRoomHeartbeatJob?.cancel()
+                            publicRoomHeartbeatJob = scope.launch {
+                                while (collabRelayHost === relayHost) {
+                                    delay(25_000L)
+                                    if (collabRelayHost !== relayHost) break
+                                    publicRoomClient.heartbeatPublicCollabRoom(
+                                        config = cfg,
+                                        roomCode = code,
+                                        hostSecret = publicRoomHostSecret,
+                                        currentCount = relayHost.currentPeers().size.coerceAtLeast(1),
+                                        maxParticipants = relayHost.maxParticipants
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 relayHost.stop()
@@ -1669,6 +1774,24 @@ class DesktopStudioController {
     fun stopCollabSession() {
         collabJoinJob?.cancel()
         collabJoinJob = null
+        publicRoomHeartbeatJob?.cancel()
+        publicRoomHeartbeatJob = null
+        val closingCode = publicRoomCode
+        val closingSecret = publicRoomHostSecret
+        publicRoomCode = ""
+        publicRoomHostSecret = ""
+        if (closingCode.isNotBlank() && closingSecret.isNotBlank()) {
+            val curSettings = _settings.value
+            val cfg = CommunityConfig(
+                curSettings.resolvedCommunitySupabaseUrl(),
+                curSettings.resolvedCommunitySupabaseAnonKey()
+            )
+            if (cfg.isConfigured) {
+                scope.launch {
+                    publicRoomClient.closePublicCollabRoom(cfg, closingCode, closingSecret)
+                }
+            }
+        }
         collabHost?.stop()
         collabHost = null
         collabClient?.disconnect()

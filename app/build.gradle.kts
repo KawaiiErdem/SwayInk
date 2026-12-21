@@ -9,7 +9,7 @@ plugins {
 }
 
 base {
-    archivesName.set("SwayInk-v1.4.0")
+    archivesName.set("SwayInk-v1.5.0")
 }
 
 android {
@@ -20,8 +20,8 @@ android {
         applicationId = "com.swayink.studio"
         minSdk = 29
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.4.0"
+        versionCode = 13
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

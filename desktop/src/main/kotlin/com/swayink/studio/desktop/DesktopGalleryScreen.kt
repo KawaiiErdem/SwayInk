@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
@@ -129,7 +130,7 @@ fun DesktopGalleryScreen(
     onDownloadAndApplyUpdate: () -> Unit,
     onStartLanDiscovery: () -> Unit,
     onStopLanDiscovery: () -> Unit,
-    onHostInternetCollab: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
+    onHostInternetCollab: (displayName: String, maxParticipants: Int, pin: String, isPublic: Boolean) -> Unit,
     onJoinInternetCollab: (roomCode: String, displayName: String, pin: String) -> Unit,
     onHostLanCollab: (displayName: String, maxParticipants: Int, pin: String) -> Unit,
     onJoinLanCollab: (hostAddress: String, port: Int, displayName: String, pin: String) -> Unit,
@@ -145,6 +146,7 @@ fun DesktopGalleryScreen(
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showCollabDialog by remember { mutableStateOf(false) }
     var showCommunityDialog by remember { mutableStateOf(false) }
+    var showTemplatesDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ProjectSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProjectSummary?>(null) }
 
@@ -310,6 +312,13 @@ fun DesktopGalleryScreen(
                         onClick = { showCollabDialog = true },
                         icon = Icons.Outlined.Groups,
                         label = s.collab.button,
+                        height = 42.dp
+                    )
+
+                    StudioSurfaceButton(
+                        onClick = { showTemplatesDialog = true },
+                        icon = Icons.Outlined.GridView,
+                        label = "Şablonlar",
                         height = 42.dp
                     )
 
@@ -511,9 +520,9 @@ fun DesktopGalleryScreen(
             defaultDisplayName = defaultCollabDisplayName,
             onStartLanDiscovery = onStartLanDiscovery,
             onStopLanDiscovery = onStopLanDiscovery,
-            onHostInternetRoom = { displayName, maxP, pin ->
+            onHostInternetRoom = { displayName, maxP, pin, isPublic ->
                 showCollabDialog = false
-                onHostInternetCollab(displayName, maxP, pin)
+                onHostInternetCollab(displayName, maxP, pin, isPublic)
             },
             onJoinInternetRoom = { code, displayName, pin ->
                 showCollabDialog = false
@@ -540,6 +549,18 @@ fun DesktopGalleryScreen(
             settings = settings,
             onOpenRemixedProject = { showCommunityDialog = false },
             onDismiss = { showCommunityDialog = false }
+        )
+    }
+
+    if (showTemplatesDialog) {
+        DesktopTemplatesDialog(
+            settings = settings,
+            onUpdateCatalogUrl = { controller.saveTemplateCatalogUrl(it) },
+            onOpenTemplate = { title, pngBytes, w, h ->
+                showTemplatesDialog = false
+                controller.openProjectFromTemplate(title, pngBytes, w, h)
+            },
+            onDismiss = { showTemplatesDialog = false }
         )
     }
 }

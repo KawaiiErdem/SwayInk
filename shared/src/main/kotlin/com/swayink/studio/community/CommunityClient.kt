@@ -311,6 +311,7 @@ class CommunityClient {
         config: CommunityConfig,
         sortMode: CommunitySortMode = CommunitySortMode.NEWEST,
         searchQuery: String = "",
+        templatesOnly: Boolean = false,
         limit: Int = 30,
         offset: Int = 0,
         session: CommunitySession? = null
@@ -329,7 +330,8 @@ class CommunityClient {
         } else {
             ""
         }
-        val url = "${config.normalizedUrl()}/rest/v1/community_posts?status=eq.published&order=$orderParam&limit=$limit&offset=$offset$searchClause"
+        val templateClause = if (templatesOnly) "&is_template=eq.true" else ""
+        val url = "${config.normalizedUrl()}/rest/v1/community_posts?status=eq.published$templateClause&order=$orderParam&limit=$limit&offset=$offset$searchClause"
         val res = executeRequest("GET", url, headers = baseHeaders(config, session?.accessToken))
         if (res.code !in 200..299) {
             return@withContext CommunityFeedResult(
@@ -365,7 +367,8 @@ class CommunityClient {
         mediaBytes: ByteArray,
         projectJsonString: String? = null,
         width: Int,
-        height: Int
+        height: Int,
+        submitAsTemplate: Boolean = false
     ): CommunityPublishResult = withContext(Dispatchers.IO) {
         if (!config.isConfigured || !session.isSignedIn) {
             return@withContext CommunityPublishResult(false, message = "Önce giriş yapmalısın.")
@@ -381,6 +384,7 @@ class CommunityClient {
             }
             put("width", width)
             put("height", height)
+            put("submitAsTemplate", submitAsTemplate)
         }.toString()
 
         val res = executeRequest(
@@ -516,5 +520,93 @@ class CommunityClient {
         runCatching {
             json.decodeFromString<ProjectDocument>(bytes.toString(Charsets.UTF_8))
         }.getOrNull()
+    }
+
+    suspend fun fetchPublicCollabRooms(config: CommunityConfig): List<PublicCollabRoom> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) return@withContext emptyList()
+        val url = "${config.normalizedUrl()}/rest/v1/public_collab_rooms_feed?select=*&limit=40"
+        val res = executeRequest("GET", url, headers = baseHeaders(config))
+        if (res.code !in 200..299 || res.body.isBlank()) return@withContext emptyList()
+        runCatching { json.decodeFromString<List<PublicCollabRoom>>(res.body) }.getOrDefault(emptyList())
+    }
+
+    suspend fun publishPublicCollabRoom(
+        config: CommunityConfig,
+        roomCode: String,
+        roomName: String,
+        hostName: String,
+        currentCount: Int,
+        maxParticipants: Int,
+        hasPin: Boolean,
+        canvasWidth: Int,
+        canvasHeight: Int
+    ): PublicRoomCreateResult = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) {
+            return@withContext PublicRoomCreateResult(false, message = "Supabase bağlantısı ayarlanmadı.")
+        }
+        val payload = buildJsonObject {
+            put("action", "create")
+            put("roomCode", roomCode)
+            put("roomName", roomName.trim().ifBlank { "SwayInk Room" }.take(60))
+            put("hostName", hostName.trim().ifBlank { "Host" }.take(32))
+            put("currentCount", currentCount.coerceIn(1, 8))
+            put("maxParticipants", maxParticipants.coerceIn(2, 8))
+            put("hasPin", hasPin)
+            put("canvasWidth", canvasWidth.coerceIn(64, 4096))
+            put("canvasHeight", canvasHeight.coerceIn(64, 4096))
+        }.toString()
+        val res = executeRequest(
+            method = "POST",
+            urlString = "${config.normalizedUrl()}/functions/v1/manage-collab-room",
+            headers = baseHeaders(config),
+            jsonBody = payload
+        )
+        runCatching { json.decodeFromString<PublicRoomCreateResult>(res.body) }.getOrElse {
+            PublicRoomCreateResult(false, message = extractErrorMessage(res.body, "Oda yayınlanamadı (HTTP ${res.code})."))
+        }
+    }
+
+    suspend fun heartbeatPublicCollabRoom(
+        config: CommunityConfig,
+        roomCode: String,
+        hostSecret: String,
+        currentCount: Int,
+        maxParticipants: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!config.isConfigured || roomCode.isBlank() || hostSecret.isBlank()) return@withContext false
+        val payload = buildJsonObject {
+            put("action", "heartbeat")
+            put("roomCode", roomCode)
+            put("hostSecret", hostSecret)
+            put("currentCount", currentCount.coerceIn(1, 8))
+            put("maxParticipants", maxParticipants.coerceIn(2, 8))
+        }.toString()
+        val res = executeRequest(
+            method = "POST",
+            urlString = "${config.normalizedUrl()}/functions/v1/manage-collab-room",
+            headers = baseHeaders(config),
+            jsonBody = payload
+        )
+        res.code in 200..299
+    }
+
+    suspend fun closePublicCollabRoom(
+        config: CommunityConfig,
+        roomCode: String,
+        hostSecret: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!config.isConfigured || roomCode.isBlank() || hostSecret.isBlank()) return@withContext false
+        val payload = buildJsonObject {
+            put("action", "close")
+            put("roomCode", roomCode)
+            put("hostSecret", hostSecret)
+        }.toString()
+        val res = executeRequest(
+            method = "POST",
+            urlString = "${config.normalizedUrl()}/functions/v1/manage-collab-room",
+            headers = baseHeaders(config),
+            jsonBody = payload
+        )
+        res.code in 200..299
     }
 }

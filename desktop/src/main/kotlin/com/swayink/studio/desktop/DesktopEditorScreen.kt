@@ -706,7 +706,7 @@ fun DesktopEditorScreen(
             defaultDisplayName = settings.collabDisplayName,
             onStartLanDiscovery = { controller.startLanDiscovery() },
             onStopLanDiscovery = { controller.stopLanDiscovery() },
-            onHostInternetRoom = { name, maxP, pin -> controller.hostInternetCollabRoom(name, maxP, pin) },
+            onHostInternetRoom = { name, maxP, pin, isPublic -> controller.hostInternetCollabRoom(name, maxP, pin, isPublic) },
             onJoinInternetRoom = { code, name, pin -> controller.joinInternetCollabRoom(code, name, pin) },
             onHostLanRoom = { name, maxP, pin -> controller.hostCollabRoom(name, maxP, pin) },
             onJoinLanRoom = { host, port, name, pin -> controller.joinCollabRoom(host, port, name, pin) },

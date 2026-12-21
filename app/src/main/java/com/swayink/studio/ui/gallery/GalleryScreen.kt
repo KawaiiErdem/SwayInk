@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
@@ -93,6 +94,7 @@ import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.i18n.LocalStrings
 import com.swayink.studio.i18n.StudioStrings
 import com.swayink.studio.ui.community.CommunityDialog
+import com.swayink.studio.ui.templates.TemplateBrowserDialog
 import com.swayink.studio.ui.editor.CollabDialog
 import com.swayink.studio.ui.editor.SPenSettingsDialog
 import com.swayink.studio.ui.editor.UpdateDialog
@@ -132,11 +134,12 @@ fun GalleryScreen(
     onDownloadUpdate: (UpdateUiState.Available) -> Unit,
     onInstallReadyApk: (UpdateUiState.ReadyToInstall) -> InstallLaunchResult,
     onCollabDiscoveryActive: (Boolean) -> Unit,
-    onStartInternetCollabHost: (displayName: String, roomName: String, maxParticipants: Int, pin: String) -> Unit,
+    onStartInternetCollabHost: (displayName: String, roomName: String, maxParticipants: Int, pin: String, isPublic: Boolean) -> Unit,
     onJoinInternetCollabRoom: (displayName: String, roomCode: String, pin: String) -> Unit,
     onStartLanCollabHost: (displayName: String, roomName: String, maxParticipants: Int, port: Int, pin: String) -> Unit,
     onJoinLanCollabRoom: (displayName: String, hostAddress: String, port: Int, pin: String) -> Unit,
-    onImportCommunityRemix: (ProjectDocument) -> Unit
+    onImportCommunityRemix: (ProjectDocument) -> Unit,
+    onCreateFromTemplate: (title: String, pngBytes: ByteArray, width: Int, height: Int) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalStrings.current
@@ -147,6 +150,7 @@ fun GalleryScreen(
     var showThemeDialog by remember { mutableStateOf(false) }
     var showCollabDialog by remember { mutableStateOf(false) }
     var showCommunityDialog by remember { mutableStateOf(false) }
+    var showTemplatesDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ProjectSummary?>(null) }
@@ -198,6 +202,12 @@ fun GalleryScreen(
                                 StudioSurfaceButton(
                                     onClick = { showCollabDialog = true },
                                     icon = Icons.Outlined.Groups,
+                                    height = 36.dp,
+                                    contentPaddingHorizontal = 9.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showTemplatesDialog = true },
+                                    icon = Icons.Outlined.GridView,
                                     height = 36.dp,
                                     contentPaddingHorizontal = 9.dp
                                 )
@@ -301,6 +311,12 @@ fun GalleryScreen(
                                 contentPaddingHorizontal = 9.dp
                             )
                             StudioSurfaceButton(
+                                onClick = { showTemplatesDialog = true },
+                                icon = Icons.Outlined.GridView,
+                                height = 36.dp,
+                                contentPaddingHorizontal = 9.dp
+                            )
+                            StudioSurfaceButton(
                                 onClick = { showCommunityDialog = true },
                                 icon = Icons.Outlined.Public,
                                 height = 36.dp,
@@ -389,6 +405,11 @@ fun GalleryScreen(
                                     icon = Icons.Outlined.Groups,
                                     height = 36.dp,
                                     contentPaddingHorizontal = 9.dp
+                                )
+                                StudioSurfaceButton(
+                                    onClick = { showTemplatesDialog = true },
+                                    icon = Icons.Outlined.GridView,
+                                    height = 40.dp
                                 )
                                 StudioSurfaceButton(
                                     onClick = { showCommunityDialog = true },
@@ -505,6 +526,13 @@ fun GalleryScreen(
                                 onClick = { showCollabDialog = true },
                                 icon = Icons.Outlined.Groups,
                                 label = s.collab.button,
+                                height = 42.dp
+                            )
+
+                            StudioSurfaceButton(
+                                onClick = { showTemplatesDialog = true },
+                                icon = Icons.Outlined.GridView,
+                                label = "Şablonlar",
                                 height = 42.dp
                             )
 
@@ -754,9 +782,9 @@ fun GalleryScreen(
             collabState = collabState,
             defaultDisplayName = state.spenSettings.collabDisplayName,
             defaultRoomName = s.defaultSketchName,
-            onStartInternetHost = { displayName, roomName, maxParticipants, pin ->
+            onStartInternetHost = { displayName, roomName, maxParticipants, pin, isPublic ->
                 showCollabDialog = false
-                onStartInternetCollabHost(displayName, roomName, maxParticipants, pin)
+                onStartInternetCollabHost(displayName, roomName, maxParticipants, pin, isPublic)
             },
             onJoinInternetRoom = { displayName, roomCode, pin ->
                 showCollabDialog = false
@@ -785,6 +813,20 @@ fun GalleryScreen(
                 onImportCommunityRemix(doc)
             },
             onDismiss = { showCommunityDialog = false }
+        )
+    }
+
+    if (showTemplatesDialog) {
+        TemplateBrowserDialog(
+            settings = state.spenSettings,
+            onUpdateCatalogUrl = { url ->
+                onUpdateSPenSettings(state.spenSettings.copy(templateCatalogUrl = url))
+            },
+            onOpenTemplate = { title, pngBytes, w, h ->
+                showTemplatesDialog = false
+                onCreateFromTemplate(title, pngBytes, w, h)
+            },
+            onDismiss = { showTemplatesDialog = false }
         )
     }
 }

@@ -7,6 +7,8 @@ import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.swayink.studio.canvas.ActiveTool
+import com.swayink.studio.community.CommunityClient
+import com.swayink.studio.community.CommunityConfig
 import com.swayink.studio.core.collab.CollabAssetSanitizer
 import com.swayink.studio.core.collab.CollabConnectOutcome
 import com.swayink.studio.core.collab.CollabConnectionMode
@@ -231,6 +233,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var collabRelayClient: CollabRelayClient? = null
     private var collabJoinJob: Job? = null
     private var docSyncJob: Job? = null
+    private val publicRoomClient = CommunityClient()
+    private var publicRoomHostSecret: String = ""
+    private var publicRoomCode: String = ""
+    private var publicRoomHeartbeatJob: Job? = null
     private val lanDiscovery = LanRoomDiscovery(viewModelScope)
     private val remoteCursorMap = ConcurrentHashMap<String, RemoteCursorState>()
     private val remoteLiveStrokeMap = ConcurrentHashMap<String, Pair<String, Stroke>>()
@@ -928,6 +934,41 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             null
         }
         mediaBytes to projJson
+    }
+
+    fun createTemplateLayerFromPngBytes(title: String, pngBytes: ByteArray, width: Int, height: Int) {
+        val projectId = _uiState.value.document.id
+        if (projectId.isEmpty() || pngBytes.isEmpty()) return
+        viewModelScope.launch {
+            val fileName = "tpl_${System.currentTimeMillis()}.png"
+            val target = projectRepo.imageAssetFile(projectId, fileName)
+            withContext(Dispatchers.IO) {
+                target.parentFile?.mkdirs()
+                target.writeBytes(pngBytes)
+            }
+            applyDocumentChange(recordUndo = true) { doc ->
+                val cw = doc.canvasWidth.toFloat()
+                val ch = doc.canvasHeight.toFloat()
+                val fitScale = minOf((cw * 0.9f) / width.coerceAtLeast(1).toFloat(), (ch * 0.9f) / height.coerceAtLeast(1).toFloat())
+                val dispW = width * fitScale
+                val dispH = height * fitScale
+                val layerImg = LayerImage(
+                    assetFileName = fileName,
+                    x = (cw - dispW) * 0.5f,
+                    y = (ch - dispH) * 0.5f,
+                    width = dispW,
+                    height = dispH,
+                    scale = 1f,
+                    opacity = 0.9f
+                )
+                val frame = doc.currentFrame()
+                val newLayer = DrawingLayer(name = title.take(24).ifBlank { "Şablon" }, image = layerImg)
+                val mutable = frame.layers.toMutableList()
+                mutable.add(0, newLayer)
+                updateCurrentFrame(doc) { it.copy(layers = mutable) }
+            }
+            _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
+        }
     }
 
     fun importPhotoToNewLayer(uri: Uri, layerName: String = "Fotoğraf Katmanı") {
@@ -1694,7 +1735,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         displayName: String,
         roomName: String,
         maxParticipants: Int = DEFAULT_COLLAB_PARTICIPANTS,
-        pin: String = ""
+        pin: String = "",
+        isPublic: Boolean = false
     ) {
         leaveOrStopCollab()
         val cleanName = displayName.trim().ifBlank { "Host" }.take(24)
@@ -1769,9 +1811,47 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             peers = relayHost.currentPeers(),
                             isConnecting = false,
                             rejectReason = null,
-                            connectionFailed = false
+                            connectionFailed = false,
+                            isPublic = false
                         )
                     )
+                }
+                if (isPublic) {
+                    val settings = _uiState.value.spenSettings
+                    val cfg = CommunityConfig(settings.resolvedCommunitySupabaseUrl(), settings.resolvedCommunitySupabaseAnonKey())
+                    if (cfg.isConfigured) {
+                        val doc = _uiState.value.document
+                        val pubRes = publicRoomClient.publishPublicCollabRoom(
+                            config = cfg,
+                            roomCode = code,
+                            roomName = cleanRoom,
+                            hostName = cleanName,
+                            currentCount = relayHost.currentPeers().size.coerceAtLeast(1),
+                            maxParticipants = relayHost.maxParticipants,
+                            hasPin = pin.trim().isNotEmpty(),
+                            canvasWidth = doc.canvasWidth,
+                            canvasHeight = doc.canvasHeight
+                        )
+                        if (pubRes.ok && pubRes.hostSecret.isNotBlank()) {
+                            publicRoomCode = code
+                            publicRoomHostSecret = pubRes.hostSecret
+                            _uiState.update { st -> st.copy(collabState = st.collabState.copy(isPublic = true)) }
+                            publicRoomHeartbeatJob?.cancel()
+                            publicRoomHeartbeatJob = viewModelScope.launch {
+                                while (collabRelayHost === relayHost) {
+                                    delay(25_000L)
+                                    if (collabRelayHost !== relayHost) break
+                                    publicRoomClient.heartbeatPublicCollabRoom(
+                                        config = cfg,
+                                        roomCode = code,
+                                        hostSecret = publicRoomHostSecret,
+                                        currentCount = relayHost.currentPeers().size.coerceAtLeast(1),
+                                        maxParticipants = relayHost.maxParticipants
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 relayHost.stop()
@@ -2037,6 +2117,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun leaveOrStopCollab() {
         docSyncJob?.cancel()
         collabJoinJob?.cancel()
+        publicRoomHeartbeatJob?.cancel()
+        publicRoomHeartbeatJob = null
+        val closingCode = publicRoomCode
+        val closingSecret = publicRoomHostSecret
+        publicRoomCode = ""
+        publicRoomHostSecret = ""
+        if (closingCode.isNotBlank() && closingSecret.isNotBlank()) {
+            val settings = _uiState.value.spenSettings
+            val cfg = CommunityConfig(settings.resolvedCommunitySupabaseUrl(), settings.resolvedCommunitySupabaseAnonKey())
+            if (cfg.isConfigured) {
+                viewModelScope.launch {
+                    publicRoomClient.closePublicCollabRoom(cfg, closingCode, closingSecret)
+                }
+            }
+        }
         collabHost?.stop()
         collabHost = null
         collabClient?.disconnect()

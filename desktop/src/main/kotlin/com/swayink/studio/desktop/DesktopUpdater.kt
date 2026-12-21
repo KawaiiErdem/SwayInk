@@ -14,7 +14,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 
-const val DESKTOP_APP_VERSION = "1.4.0"
+const val DESKTOP_APP_VERSION = "1.5.0"
 
 sealed class DesktopUpdateState {
     data object Idle : DesktopUpdateState()

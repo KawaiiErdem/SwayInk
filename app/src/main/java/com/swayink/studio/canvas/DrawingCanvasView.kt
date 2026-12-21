@@ -56,6 +56,7 @@ class DrawingCanvasView(
 
     var document: ProjectDocument = ProjectDocument()
         set(value) {
+            if (field === value) return
             val sizeChanged = field.canvasWidth != value.canvasWidth || field.canvasHeight != value.canvasHeight
             field = value
             if (sizeChanged && width > 0 && height > 0) {
@@ -67,32 +68,42 @@ class DrawingCanvasView(
 
     var spenSettings: SPenSettings = SPenSettings()
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var activeTool: ActiveTool = ActiveTool.BRUSH
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var activeBrushType: BrushType = BrushType.WIGGLE_INK
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var activeColorArgb: Int = 0xFF1A1A1D.toInt()
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var activeBrushSize: Float = 14f
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var activeBrushOpacity: Float = 1f
@@ -116,32 +127,42 @@ class DrawingCanvasView(
 
     var currentTimeSec: Float = 0f
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var showGrid: Boolean = false
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var isPivotOverlayVisible: Boolean = false
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var isPivotEditMode: Boolean = false
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var isImageEditMode: Boolean = false
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var deskBackgroundColor: Int = 0xFF171215.toInt()
@@ -1548,8 +1569,11 @@ class DrawingCanvasView(
         }
 
         // Draw remote collaborators' cursors & name tags in screen space
+        var anyCursorMoving = false
         if (remoteCursors.isNotEmpty()) {
-            drawRemoteCursors(canvas)
+            anyCursorMoving = drawRemoteCursors(canvas)
+        } else if (smoothedRemoteCursors.isNotEmpty()) {
+            smoothedRemoteCursors.clear()
         }
 
         // Draw Eyedropper color loupe
@@ -1557,15 +1581,21 @@ class DrawingCanvasView(
             drawEyedropperLoupe(canvas)
         }
 
-        if (isPlaying || activeStroke != null || isDraggingPivot || remoteLiveStrokes.isNotEmpty() || remoteCursors.isNotEmpty()) {
+        val shouldAnimate = (isPlaying && sceneRenderer.isSceneAnimated(document)) ||
+            activeStroke != null ||
+            isDraggingPivot ||
+            remoteLiveStrokes.isNotEmpty() ||
+            anyCursorMoving
+        if (shouldAnimate) {
             postInvalidateOnAnimation()
         }
     }
 
-    private fun drawRemoteCursors(canvas: Canvas) {
+    private fun drawRemoteCursors(canvas: Canvas): Boolean {
         val density = resources.displayMetrics.density
         val padH = 7f * density
         val padV = 3f * density
+        var moving = false
         val activeIds = remoteCursors.mapTo(HashSet()) { it.peerId }
         smoothedRemoteCursors.keys.retainAll(activeIds)
         for (cursor in remoteCursors) {
@@ -1581,6 +1611,7 @@ class DrawingCanvasView(
             } else {
                 cur[0] += dx * 0.45f
                 cur[1] += dy * 0.45f
+                moving = true
             }
             canvasToScreen(cur[0], cur[1], scratchPointArr)
             val sx = scratchPointArr[0]
@@ -1603,6 +1634,7 @@ class DrawingCanvasView(
             canvas.drawRoundRect(remoteBadgeRect, 8f * density, 8f * density, remoteCursorBadgePaint)
             canvas.drawText(label, bx + padH, by + 1f * density, remoteCursorTextPaint)
         }
+        return moving
     }
 
     private fun drawPivotOverlay(canvas: Canvas) {

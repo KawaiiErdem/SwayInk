@@ -121,7 +121,8 @@ data class SPenSettings(
     val communityUserId: String = "",
     val communityDisplayName: String = "",
     val communityEmail: String = "",
-    val communityIsAnonymous: Boolean = true
+    val communityIsAnonymous: Boolean = true,
+    val templateCatalogUrl: String = ""
 ) {
     fun resolvedCommunitySupabaseUrl(): String =
         communitySupabaseUrl.ifBlank { DEFAULT_COMMUNITY_SUPABASE_URL }

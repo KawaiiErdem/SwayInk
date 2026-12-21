@@ -92,7 +92,13 @@ object LayerRenderCacheSupport {
                     val quantizedSec = (bucket + 0.5f) / boilFps.toFloat()
                     bucket to quantizedSec
                 } else {
-                    quantizeLoop(timeSec, loopDurationSec)
+                    // Mixed animSpeed boil strokes: quantize to a compact 12-bucket loop instead of 72
+                    // so cache hit rate stays high on mobile and desktop GPUs.
+                    val slots = 12
+                    val rawFrame = floor(timeSec * 8f).toInt()
+                    val bucket = ((rawFrame % slots) + slots) % slots
+                    val quantizedSec = (bucket + 0.5f) / 8f
+                    bucket to quantizedSec
                 }
             }
             LayerAnimationKind.FULL_LOOP -> quantizeLoop(timeSec, loopDurationSec)

@@ -33,7 +33,21 @@ interface ModerationVerdict {
   action: "publish" | "quarantine" | "reject";
   category: string;
   reason_tr: string;
+  is_template_candidate?: boolean;
+  template_category?: string;
+  template_reason_tr?: string;
 }
+
+const ALLOWED_TEMPLATE_CATEGORIES = new Set([
+  "anime",
+  "architecture",
+  "animals",
+  "nature",
+  "mandala",
+  "objects",
+  "kawaii",
+  "guides",
+]);
 
 async function moderateWithGemini(
   apiKey: string,
@@ -41,9 +55,21 @@ async function moderateWithGemini(
   mediaBase64: string,
   title: string,
   description: string,
-  authorName: string
+  authorName: string,
+  submitAsTemplate: boolean
 ): Promise<ModerationVerdict> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+  const templateRules = submitAsTemplate
+    ? [
+        "Ek kontrol - SABLON UYGUNLUGU (kullanici bu gorseli 'Sablon' olarak da gondermek istiyor):",
+        "- Sablon sayilmasi icin: temiz cizgi calismasi (line-art), boyama sayfasi, eskiz taslagi, karakter/poz/yuz rehberi veya tekrar cizilip boyanabilecek acik/sade konturlu cizim OLMALI.",
+        "- Sablon SAYILMAZ (is_template_candidate=false): tamamen boyanmis/agir golgeli bitmis resim, gercek fotograf, ekran goruntusu, meme, karalama veya ici cok dolu karma gorseller.",
+        "- Uygunsa is_template_candidate=true ve template_category degerini [anime, architecture, animals, nature, mandala, objects, kawaii, guides] arasindan sec.",
+        "- Uygun degilse is_template_candidate=false, template_category='none' ve template_reason_tr alanina Turkce kisa ve nazik bir gerekce yaz.",
+      ]
+    : [
+        "Kullanici sablon olarak gondermedi; is_template_candidate=false, template_category='none', template_reason_tr='' don.",
+      ];
   const prompt = [
     "Sen SwayInk adli okul/sinif dostu bir cizim ve animasyon toplulugunun guvenlik moderatorusun.",
     "Asagidaki gorseli (el cizimi veya fotograf olabilir) ve metinleri dikkatle incele.",
@@ -57,6 +83,7 @@ async function moderateWithGemini(
     "- Tamamen masum cizim, anime, karikatur, eskiz, ders/okul cizimi ise action='publish', safe=true.",
     "- Sadece supheli/belirsiz ama acikca zararsiz olmayan bir durumsa action='quarantine', safe=false.",
     "- Acikca uygunsuzsa action='reject', safe=false.",
+    ...templateRules,
     `Baslik: ${title}`,
     `Aciklama: ${description}`,
     `Yazar: ${authorName}`,
@@ -87,8 +114,22 @@ async function moderateWithGemini(
           action: { type: "STRING", enum: ["publish", "quarantine", "reject"] },
           category: { type: "STRING" },
           reason_tr: { type: "STRING" },
+          is_template_candidate: { type: "BOOLEAN" },
+          template_category: {
+            type: "STRING",
+            enum: ["anime", "architecture", "animals", "nature", "mandala", "objects", "kawaii", "guides", "none"],
+          },
+          template_reason_tr: { type: "STRING" },
         },
-        required: ["safe", "action", "category", "reason_tr"],
+        required: [
+          "safe",
+          "action",
+          "category",
+          "reason_tr",
+          "is_template_candidate",
+          "template_category",
+          "template_reason_tr",
+        ],
       },
     },
   };
@@ -175,6 +216,7 @@ Deno.serve(async (req: Request) => {
   const projectJson = typeof body.projectJson === "string" ? body.projectJson : null;
   const width = Math.max(64, Math.min(4096, Math.round(Number(body.width ?? 1024))));
   const height = Math.max(64, Math.min(4096, Math.round(Number(body.height ?? 1024))));
+  const submitAsTemplate = Boolean(body.submitAsTemplate);
 
   if (!title) {
     return jsonResponse(400, { ok: false, message: "Baslik bos olamaz." });
@@ -231,11 +273,19 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // Layer 2: Gemini Vision + text moderation
+  // Layer 2 + Layer 3: Gemini Vision safety + template suitability classification
   const mimeType = mediaType === "gif" ? "image/gif" : "image/png";
   let verdict: ModerationVerdict;
   try {
-    verdict = await moderateWithGemini(geminiKey, mimeType, mediaBase64, title, description, authorName);
+    verdict = await moderateWithGemini(
+      geminiKey,
+      mimeType,
+      mediaBase64,
+      title,
+      description,
+      authorName,
+      submitAsTemplate
+    );
   } catch (err) {
     console.error("Moderation error:", err);
     verdict = {
@@ -243,6 +293,9 @@ Deno.serve(async (req: Request) => {
       action: "quarantine",
       category: "service_fallback",
       reason_tr: "Otomatik kontrol gecici olarak tamamlanamadi; paylasim inceleme kuyruguna alindi.",
+      is_template_candidate: false,
+      template_category: "none",
+      template_reason_tr: "",
     };
   }
 
@@ -282,6 +335,26 @@ Deno.serve(async (req: Request) => {
   }
 
   const dbStatus = verdict.action === "publish" ? "published" : "quarantined";
+  const rawTemplateCat = String(verdict.template_category ?? "none").toLowerCase();
+  const isApprovedTemplate =
+    dbStatus === "published" &&
+    submitAsTemplate &&
+    verdict.is_template_candidate === true;
+  const templateStatus: "none" | "approved" | "community_only" = !submitAsTemplate
+    ? "none"
+    : isApprovedTemplate
+      ? "approved"
+      : "community_only";
+  const templateCategory = isApprovedTemplate
+    ? (ALLOWED_TEMPLATE_CATEGORIES.has(rawTemplateCat) ? rawTemplateCat : "guides")
+    : null;
+  const templateReasonTr = submitAsTemplate
+    ? (verdict.template_reason_tr?.trim() ||
+        (isApprovedTemplate
+          ? "Cizimin sablon olmaya uygun goruldu ve Sablonlar bolumune de eklendi."
+          : "Cizimin guvenli ancak sablondan cok tamamlanmis bir eser oldugu icin yalnizca Topluluk akisina eklendi."))
+    : null;
+
   const { data: inserted, error: insertErr } = await admin
     .from("community_posts")
     .insert({
@@ -297,6 +370,10 @@ Deno.serve(async (req: Request) => {
       height,
       status: dbStatus,
       moderation_reason: dbStatus === "quarantined" ? verdict.reason_tr : null,
+      is_template: isApprovedTemplate,
+      template_category: templateCategory,
+      template_status: templateStatus,
+      template_reason_tr: templateReasonTr,
     })
     .select("*")
     .single();
@@ -305,13 +382,22 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(500, { ok: false, message: `Kayit hatasi: ${insertErr.message}` });
   }
 
+  const finalMessage = dbStatus !== "published"
+    ? (verdict.reason_tr || "Paylasimin guvenlik incelemesine alindi.")
+    : submitAsTemplate
+      ? (isApprovedTemplate
+          ? "Paylasimin hem Topluluk hem de Sablonlar bolumunde yayinlandi."
+          : (templateReasonTr || "Paylasimin guvenli ve Topluluk'ta yayinlandi (sablon yerine akisa alindi)."))
+      : "Paylasimin toplulukta yayinlandi.";
+
   return jsonResponse(200, {
     ok: true,
     status: dbStatus,
-    message:
-      dbStatus === "published"
-        ? "Paylasimin toplulukta yayinlandi."
-        : verdict.reason_tr || "Paylasimin guvenlik incelemesine alindi.",
+    isTemplate: isApprovedTemplate,
+    templateStatus,
+    templateCategory,
+    templateReasonTr,
+    message: finalMessage,
     post: inserted,
   });
 });

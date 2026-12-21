@@ -134,6 +134,7 @@ fun DesktopCommunityDialog(
     }
 
     var sortMode by remember { mutableStateOf(CommunitySortMode.NEWEST) }
+    var templatesOnly by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var posts by remember { mutableStateOf<List<CommunityPost>>(emptyList()) }
     var likedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -159,6 +160,7 @@ fun DesktopCommunityDialog(
                 config = config,
                 sortMode = sortMode,
                 searchQuery = searchQuery,
+                templatesOnly = templatesOnly,
                 session = session.takeIf { it.isSignedIn }
             )
             isLoading = false
@@ -267,6 +269,15 @@ fun DesktopCommunityDialog(
                         onClick = { sortMode = CommunitySortMode.POPULAR },
                         selected = sortMode == CommunitySortMode.POPULAR,
                         label = "Popüler",
+                        height = 38.dp
+                    )
+                    StudioSurfaceButton(
+                        onClick = {
+                            templatesOnly = !templatesOnly
+                            reloadFeed()
+                        },
+                        selected = templatesOnly,
+                        label = "Şablonlar",
                         height = 38.dp
                     )
                     OutlinedTextField(
@@ -887,6 +898,7 @@ fun DesktopPublishCommunityDialog(
     var description by remember { mutableStateOf("") }
     var asGif by remember { mutableStateOf(false) }
     var allowRemix by remember { mutableStateOf(true) }
+    var submitAsTemplate by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var publishSucceeded by remember { mutableStateOf(false) }
@@ -932,6 +944,18 @@ fun DesktopPublishCommunityDialog(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text("Düzenle / Remix'e izin ver (.swayink proje)", modifier = Modifier.weight(1f), fontSize = 13.sp)
                     Switch(checked = allowRemix, onCheckedChange = { allowRemix = it })
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Şablon olarak da gönder", fontSize = 13.sp)
+                        Text(
+                            "Gemini AI, çizimin temiz boyama/eskiz şablonu olup olmadığını kontrol eder; değilse sadece Topluluk akışına alır.",
+                            fontSize = 11.sp,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = submitAsTemplate, onCheckedChange = { submitAsTemplate = it })
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1012,7 +1036,8 @@ fun DesktopPublishCommunityDialog(
                                 mediaBytes = mediaBytes,
                                 projectJsonString = projJson,
                                 width = document.canvasWidth,
-                                height = document.canvasHeight
+                                height = document.canvasHeight,
+                                submitAsTemplate = submitAsTemplate
                             )
                             busy = false
                             publishSucceeded = res.ok

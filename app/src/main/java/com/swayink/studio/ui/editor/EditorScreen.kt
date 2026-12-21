@@ -380,9 +380,8 @@ fun EditorScreen(
                 modifier = Modifier
                     .matchParentSize()
                     .graphicsLayer { alpha = topBlurAlpha }
-                    .blur(radius = 26.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                     .background(
-                        color = cs.surfaceContainer.copy(alpha = 0.72f),
+                        color = cs.surfaceContainer.copy(alpha = 0.88f),
                         shape = RoundedCornerShape(32.dp)
                     )
             )
@@ -1334,8 +1333,8 @@ fun EditorScreen(
             collabState = state.collabState,
             defaultDisplayName = state.spenSettings.collabDisplayName,
             defaultRoomName = state.document.name,
-            onStartInternetHost = { name, room, maxP, pin ->
-                viewModel.startInternetCollabHost(name, room, maxP, pin)
+            onStartInternetHost = { name, room, maxP, pin, isPublic ->
+                viewModel.startInternetCollabHost(name, room, maxP, pin, isPublic)
             },
             onJoinInternetRoom = { name, code, pin ->
                 viewModel.joinInternetCollabRoom(name, code, pin)

@@ -312,7 +312,8 @@ data class CollabSessionSnapshot(
     val discoveredRooms: List<DiscoveredLanRoom> = emptyList(),
     val isConnecting: Boolean = false,
     val rejectReason: CollabRejectReason? = null,
-    val connectionFailed: Boolean = false
+    val connectionFailed: Boolean = false,
+    val isPublic: Boolean = false
 ) {
     val isActive: Boolean get() = role != CollabRole.OFFLINE
 }
