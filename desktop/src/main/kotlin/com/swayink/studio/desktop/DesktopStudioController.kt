@@ -1,7 +1,9 @@
 package com.swayink.studio.desktop
 
+import com.swayink.studio.core.collab.CollabAssetSanitizer
 import com.swayink.studio.core.collab.CollabConnectOutcome
 import com.swayink.studio.core.collab.CollabConnectionMode
+import com.swayink.studio.core.collab.CollabLiveVisualState
 import com.swayink.studio.core.collab.CollabPacket
 import com.swayink.studio.core.collab.CollabRejectReason
 import com.swayink.studio.core.collab.CollabRelayClient
@@ -55,6 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
@@ -127,7 +130,8 @@ data class DesktopEditorUiState(
         0xFFF2C14E.toInt(),
         0xFFFFFFFF.toInt()
     ),
-    val viewportFitCounter: Int = 0
+    val viewportFitCounter: Int = 0,
+    val assetRevision: Int = 0
 )
 
 class DesktopStudioController {
@@ -148,6 +152,9 @@ class DesktopStudioController {
 
     private val _collabState = MutableStateFlow(CollabSessionSnapshot())
     val collabState: StateFlow<CollabSessionSnapshot> = _collabState.asStateFlow()
+
+    private val _collabLiveState = MutableStateFlow(CollabLiveVisualState())
+    val collabLiveState: StateFlow<CollabLiveVisualState> = _collabLiveState.asStateFlow()
 
     private val _exportState = MutableStateFlow<DesktopExportState>(DesktopExportState.Idle)
     val exportState: StateFlow<DesktopExportState> = _exportState.asStateFlow()
@@ -176,12 +183,19 @@ class DesktopStudioController {
 
     private val remoteLiveStrokeMap = ConcurrentHashMap<String, Pair<String, Stroke>>()
     private val remoteCursorMap = ConcurrentHashMap<String, RemoteCursorState>()
+    private val requestedAssetsInFlight = ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var lastCursorSentMs = 0L
 
     @Volatile
     private var lastLiveStrokeSentMs = 0L
+
+    @Volatile
+    private var lastLiveStrokeId: String? = null
+
+    @Volatile
+    private var lastLiveSentPointCount: Int = 0
 
     init {
         scope.launch {
@@ -691,9 +705,7 @@ class DesktopStudioController {
         scheduleAutosave()
         if (_collabState.value.isActive) {
             val localId = _collabState.value.localPeerId
-            if (_collabState.value.connectionMode != CollabConnectionMode.INTERNET_RELAY) {
-                sendLiveStroke(committedLayerId, null, isFinished = true, force = true)
-            }
+            sendLiveStrokeUpdate(committedLayerId, null, 0f, 0f, isFinished = true, force = true)
             broadcastPacket(CollabPacket.StrokeCommittedPacket(localId, committedFrameIdx, committedLayerId, emitted))
         }
     }
@@ -889,6 +901,20 @@ class DesktopStudioController {
                 width = drawW,
                 height = drawH
             )
+            if (_collabState.value.isActive) {
+                val encoded = storage.encodeAssetForCollab(doc.id, imported.assetFileName)
+                if (encoded != null) {
+                    val (mime, b64) = encoded
+                    broadcastPacket(
+                        CollabPacket.ImageAssetPacket(
+                            peerId = _collabState.value.localPeerId,
+                            assetFileName = imported.assetFileName,
+                            mimeType = mime,
+                            dataBase64 = b64
+                        )
+                    )
+                }
+            }
             mutateDocument(recordUndo = true) { cur ->
                 val frames = cur.frames.toMutableList()
                 val f = frames.getOrNull(cur.activeFrameIndex) ?: return@mutateDocument cur
@@ -1209,6 +1235,15 @@ class DesktopStudioController {
             },
             onRemoteDocumentSync = { _, syncedDoc ->
                 applyRemoteDocumentSync(syncedDoc)
+            },
+            onRemoteLiveStrokeDelta = { peerId, layerId, strokeId, points, cursor ->
+                handleRemoteLiveStrokeDelta(peerId, layerId, strokeId, points, cursor)
+            },
+            onRemoteImageAsset = { _, assetFileName, dataBase64 ->
+                handleRemoteImageAsset(assetFileName, dataBase64)
+            },
+            onRemoteAssetRequest = { _, assetFileName ->
+                handleRemoteAssetRequest(assetFileName)
             }
         )
 
@@ -1281,10 +1316,18 @@ class DesktopStudioController {
             onRemoteDocumentSync = { _, syncedDoc ->
                 applyRemoteDocumentSync(syncedDoc)
             },
+            onRemoteLiveStrokeDelta = { peerId, layerId, strokeId, points, cursor ->
+                handleRemoteLiveStrokeDelta(peerId, layerId, strokeId, points, cursor)
+            },
+            onRemoteImageAsset = { _, assetFileName, dataBase64 ->
+                handleRemoteImageAsset(assetFileName, dataBase64)
+            },
+            onRemoteAssetRequest = { _, assetFileName ->
+                handleRemoteAssetRequest(assetFileName)
+            },
             onDisconnected = {
                 collabRelayHost = null
-                remoteLiveStrokeMap.clear()
-                remoteCursorMap.clear()
+                clearLiveVisualState()
                 _collabState.update { cur ->
                     CollabSessionSnapshot(discoveredRooms = cur.discoveredRooms)
                 }
@@ -1364,10 +1407,18 @@ class DesktopStudioController {
             onRemoteDocumentSync = { _, syncedDoc ->
                 applyRemoteDocumentSync(syncedDoc)
             },
+            onRemoteLiveStrokeDelta = { peerId, layerId, strokeId, points, cursor ->
+                handleRemoteLiveStrokeDelta(peerId, layerId, strokeId, points, cursor)
+            },
+            onRemoteImageAsset = { _, assetFileName, dataBase64 ->
+                handleRemoteImageAsset(assetFileName, dataBase64)
+            },
+            onRemoteAssetRequest = { _, assetFileName ->
+                handleRemoteAssetRequest(assetFileName)
+            },
             onDisconnected = { _ ->
                 collabRelayClient = null
-                remoteLiveStrokeMap.clear()
-                remoteCursorMap.clear()
+                clearLiveVisualState()
                 _collabState.update { cur ->
                     CollabSessionSnapshot(discoveredRooms = cur.discoveredRooms)
                 }
@@ -1380,9 +1431,10 @@ class DesktopStudioController {
                 is CollabConnectOutcome.Accepted -> {
                     val payload = outcome.payload
                     clearCollabHistory()
+                    val mergedDoc = payload.document.copy(id = _editorState.value.document?.id ?: payload.document.id)
                     _editorState.update {
                         it.copy(
-                            document = payload.document,
+                            document = mergedDoc,
                             saveStatus = DesktopSaveStatus.DIRTY,
                             canUndo = false,
                             canRedo = false,
@@ -1405,6 +1457,7 @@ class DesktopStudioController {
                             connectionFailed = false
                         )
                     }
+                    requestMissingAssetsForDocument(mergedDoc)
                 }
 
                 is CollabConnectOutcome.Rejected -> {
@@ -1460,10 +1513,18 @@ class DesktopStudioController {
             onRemoteDocumentSync = { _, syncedDoc ->
                 applyRemoteDocumentSync(syncedDoc)
             },
+            onRemoteLiveStrokeDelta = { peerId, layerId, strokeId, points, cursor ->
+                handleRemoteLiveStrokeDelta(peerId, layerId, strokeId, points, cursor)
+            },
+            onRemoteImageAsset = { _, assetFileName, dataBase64 ->
+                handleRemoteImageAsset(assetFileName, dataBase64)
+            },
+            onRemoteAssetRequest = { _, assetFileName ->
+                handleRemoteAssetRequest(assetFileName)
+            },
             onDisconnected = { _ ->
                 collabClient = null
-                remoteLiveStrokeMap.clear()
-                remoteCursorMap.clear()
+                clearLiveVisualState()
                 _collabState.update { cur ->
                     CollabSessionSnapshot(discoveredRooms = cur.discoveredRooms)
                 }
@@ -1476,9 +1537,10 @@ class DesktopStudioController {
                 is CollabConnectOutcome.Accepted -> {
                     val payload = outcome.payload
                     clearCollabHistory()
+                    val mergedDoc = payload.document.copy(id = _editorState.value.document?.id ?: payload.document.id)
                     _editorState.update {
                         it.copy(
-                            document = payload.document,
+                            document = mergedDoc,
                             saveStatus = DesktopSaveStatus.DIRTY,
                             canUndo = false,
                             canRedo = false,
@@ -1501,6 +1563,7 @@ class DesktopStudioController {
                             connectionFailed = false
                         )
                     }
+                    requestMissingAssetsForDocument(mergedDoc)
                 }
 
                 is CollabConnectOutcome.Rejected -> {
@@ -1531,8 +1594,7 @@ class DesktopStudioController {
         collabRelayHost = null
         collabRelayClient?.disconnect()
         collabRelayClient = null
-        remoteLiveStrokeMap.clear()
-        remoteCursorMap.clear()
+        clearLiveVisualState()
         clearCollabHistory()
         _editorState.update { it.copy(canUndo = false, canRedo = false) }
         _collabState.update { cur ->
@@ -1565,11 +1627,27 @@ class DesktopStudioController {
         lanDiscovery = null
     }
 
+    private fun clearLiveVisualState() {
+        lastLiveStrokeId = null
+        lastLiveSentPointCount = 0
+        requestedAssetsInFlight.clear()
+        remoteLiveStrokeMap.clear()
+        remoteCursorMap.clear()
+        _collabLiveState.value = CollabLiveVisualState()
+    }
+
+    private fun publishLiveVisualState() {
+        _collabLiveState.value = CollabLiveVisualState(
+            remoteCursors = remoteCursorMap.values.toList(),
+            remoteLiveStrokes = remoteLiveStrokeMap.values.toList()
+        )
+    }
+
     fun sendLocalCursor(canvasX: Float, canvasY: Float, isDrawing: Boolean) {
         val collab = _collabState.value
         if (!collab.isActive) return
         val now = System.currentTimeMillis()
-        val minInterval = if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY) 160L else 55L
+        val minInterval = if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY) 33L else 16L
         if (now - lastCursorSentMs < minInterval) return
         lastCursorSentMs = now
         val peerId = collab.localPeerId
@@ -1584,21 +1662,90 @@ class DesktopStudioController {
         )
     }
 
-    fun sendLiveStroke(layerId: String, stroke: Stroke?, isFinished: Boolean, force: Boolean = false) {
+    fun sendLiveStrokeUpdate(
+        layerId: String,
+        stroke: Stroke?,
+        canvasX: Float,
+        canvasY: Float,
+        isFinished: Boolean,
+        force: Boolean = false
+    ) {
         val collab = _collabState.value
         if (!collab.isActive) return
-        val now = System.currentTimeMillis()
-        val minInterval = if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY) 130L else 40L
-        if (!force && !isFinished && now - lastLiveStrokeSentMs < minInterval) return
-        lastLiveStrokeSentMs = now
         val peerId = collab.localPeerId
+        if (isFinished || stroke == null) {
+            lastLiveStrokeId = null
+            lastLiveSentPointCount = 0
+            lastLiveStrokeSentMs = System.currentTimeMillis()
+            broadcastPacket(
+                CollabPacket.LiveStrokePacket(
+                    peerId = peerId,
+                    layerId = layerId,
+                    stroke = null,
+                    isFinished = true
+                )
+            )
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val isNewStroke = stroke.id != lastLiveStrokeId || lastLiveSentPointCount == 0
+        if (isNewStroke) {
+            lastLiveStrokeId = stroke.id
+            lastLiveSentPointCount = stroke.points.size
+            lastLiveStrokeSentMs = now
+            lastCursorSentMs = now
+            broadcastPacket(
+                CollabPacket.CursorUpdate(
+                    peerId = peerId,
+                    canvasX = canvasX,
+                    canvasY = canvasY,
+                    isDrawing = true,
+                    brushSize = stroke.baseSize
+                )
+            )
+            broadcastPacket(
+                CollabPacket.LiveStrokePacket(
+                    peerId = peerId,
+                    layerId = layerId,
+                    stroke = stroke,
+                    isFinished = false
+                )
+            )
+            return
+        }
+
+        val minInterval = if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY) 20L else 16L
+        if (!force && now - lastLiveStrokeSentMs < minInterval) return
+        val prevCount = lastLiveSentPointCount
+        if (stroke.points.size <= prevCount) return
+
+        val delta = stroke.points.subList(prevCount, stroke.points.size).toList()
+        lastLiveSentPointCount = stroke.points.size
+        lastLiveStrokeSentMs = now
+        lastCursorSentMs = now
         broadcastPacket(
-            CollabPacket.LiveStrokePacket(
+            CollabPacket.LiveStrokeDeltaPacket(
                 peerId = peerId,
                 layerId = layerId,
-                stroke = stroke,
-                isFinished = isFinished
+                strokeId = stroke.id,
+                points = delta,
+                canvasX = canvasX,
+                canvasY = canvasY,
+                brushSize = stroke.baseSize
             )
+        )
+    }
+
+    fun sendLiveStroke(layerId: String, stroke: Stroke?, isFinished: Boolean, force: Boolean = false) {
+        val lastPt = stroke?.points?.lastOrNull()
+        sendLiveStrokeUpdate(
+            layerId = layerId,
+            stroke = stroke,
+            canvasX = lastPt?.x ?: 0f,
+            canvasY = lastPt?.y ?: 0f,
+            isFinished = isFinished,
+            force = force
         )
     }
 
@@ -1619,17 +1766,12 @@ class DesktopStudioController {
     private fun pruneDisconnectedPeers(validIds: Set<String>) {
         remoteCursorMap.keys.removeIf { it !in validIds }
         remoteLiveStrokeMap.keys.removeIf { it !in validIds }
-        _collabState.update {
-            it.copy(
-                remoteCursors = remoteCursorMap.values.toList(),
-                remoteLiveStrokes = remoteLiveStrokeMap.values.toList()
-            )
-        }
+        publishLiveVisualState()
     }
 
     private fun handleRemoteCursor(cursor: RemoteCursorState) {
         remoteCursorMap[cursor.peerId] = cursor
-        _collabState.update { it.copy(remoteCursors = remoteCursorMap.values.toList()) }
+        publishLiveVisualState()
     }
 
     private fun handleRemoteLiveStroke(peerId: String, layerId: String, stroke: Stroke?, finished: Boolean) {
@@ -1639,7 +1781,81 @@ class DesktopStudioController {
             if (isRecentlyCommittedStroke(stroke.id)) return
             remoteLiveStrokeMap[peerId] = layerId to stroke
         }
-        _collabState.update { it.copy(remoteLiveStrokes = remoteLiveStrokeMap.values.toList()) }
+        publishLiveVisualState()
+    }
+
+    private fun handleRemoteLiveStrokeDelta(
+        peerId: String,
+        layerId: String,
+        strokeId: String,
+        points: List<StrokePoint>,
+        cursor: RemoteCursorState
+    ) {
+        remoteCursorMap[peerId] = cursor
+        if (!isRecentlyCommittedStroke(strokeId) && points.isNotEmpty()) {
+            val current = remoteLiveStrokeMap[peerId]
+            if (current != null && current.second.id == strokeId) {
+                remoteLiveStrokeMap[peerId] = layerId to current.second.copy(points = current.second.points + points)
+            }
+        }
+        publishLiveVisualState()
+    }
+
+    private fun handleRemoteImageAsset(assetFileName: String, dataBase64: String) {
+        if (!CollabAssetSanitizer.isValidAssetFileName(assetFileName) || dataBase64.isBlank()) return
+        val docId = _editorState.value.document?.id ?: return
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching { Base64.getDecoder().decode(dataBase64) }.getOrNull()
+            } ?: return@launch
+            val saved = storage.saveImageAssetBytes(docId, assetFileName, bytes)
+            requestedAssetsInFlight.remove(assetFileName)
+            if (saved) {
+                imageCache.evict(docId, assetFileName)
+                renderer.clearLayerCache()
+                _editorState.update { it.copy(assetRevision = it.assetRevision + 1) }
+            }
+        }
+    }
+
+    private fun handleRemoteAssetRequest(assetFileName: String) {
+        if (!CollabAssetSanitizer.isValidAssetFileName(assetFileName)) return
+        val docId = _editorState.value.document?.id ?: return
+        if (!storage.hasImageAsset(docId, assetFileName)) return
+        scope.launch {
+            val encoded = storage.encodeAssetForCollab(docId, assetFileName) ?: return@launch
+            val (mime, b64) = encoded
+            broadcastPacket(
+                CollabPacket.ImageAssetPacket(
+                    peerId = _collabState.value.localPeerId,
+                    assetFileName = assetFileName,
+                    mimeType = mime,
+                    dataBase64 = b64
+                )
+            )
+        }
+    }
+
+    private fun requestMissingAssetsForDocument(doc: ProjectDocument) {
+        if (!_collabState.value.isActive) return
+        val now = System.currentTimeMillis()
+        val missing = doc.frames
+            .flatMap { it.layers }
+            .mapNotNull { it.image?.assetFileName }
+            .distinct()
+            .filter { CollabAssetSanitizer.isValidAssetFileName(it) && !storage.hasImageAsset(doc.id, it) }
+        for (assetName in missing) {
+            val lastReq = requestedAssetsInFlight[assetName]
+            if (lastReq == null || now - lastReq >= 5_000L) {
+                requestedAssetsInFlight[assetName] = now
+                broadcastPacket(
+                    CollabPacket.AssetRequestPacket(
+                        peerId = _collabState.value.localPeerId,
+                        assetFileName = assetName
+                    )
+                )
+            }
+        }
     }
 
     private fun applyRemoteStrokeCommitted(
@@ -1666,7 +1882,7 @@ class DesktopStudioController {
             }
         }
         if (didRemoveLive) {
-            _collabState.update { it.copy(remoteLiveStrokes = remoteLiveStrokeMap.values.toList()) }
+            publishLiveVisualState()
         }
         synchronized(documentLock) {
             recordCommittedStrokeIdLocked(stroke.id)
@@ -1698,6 +1914,7 @@ class DesktopStudioController {
     }
 
     private fun applyRemoteDocumentSync(synced: ProjectDocument) {
+        var mergedForAssets: ProjectDocument? = null
         synchronized(documentLock) {
             _editorState.update { state ->
                 val current = state.document
@@ -1710,12 +1927,19 @@ class DesktopStudioController {
                 } else {
                     targetFrame?.layers?.lastOrNull()?.id ?: synced.activeLayerId
                 }
+                val merged = synced.copy(
+                    id = current?.id ?: synced.id,
+                    activeFrameIndex = localFrameIdx,
+                    activeLayerId = preservedLayerId
+                )
+                mergedForAssets = merged
                 state.copy(
-                    document = synced.copy(activeFrameIndex = localFrameIdx, activeLayerId = preservedLayerId),
+                    document = merged,
                     saveStatus = DesktopSaveStatus.DIRTY
                 )
             }
         }
+        mergedForAssets?.let { requestMissingAssetsForDocument(it) }
         scheduleAutosave()
     }
 

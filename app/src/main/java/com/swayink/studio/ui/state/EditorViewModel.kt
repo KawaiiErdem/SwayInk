@@ -7,8 +7,10 @@ import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.swayink.studio.canvas.ActiveTool
+import com.swayink.studio.core.collab.CollabAssetSanitizer
 import com.swayink.studio.core.collab.CollabConnectOutcome
 import com.swayink.studio.core.collab.CollabConnectionMode
+import com.swayink.studio.core.collab.CollabLiveVisualState
 import com.swayink.studio.core.collab.CollabPacket
 import com.swayink.studio.core.collab.CollabPeer
 import com.swayink.studio.core.collab.CollabRejectReason
@@ -45,6 +47,7 @@ import com.swayink.studio.core.engine.RadialMenuTriggerMode
 import com.swayink.studio.core.engine.SPenSettings
 import com.swayink.studio.core.engine.SavedBrushPreset
 import com.swayink.studio.core.engine.Stroke
+import com.swayink.studio.core.engine.StrokePoint
 import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.core.engine.StylusButtonAction
 import com.swayink.studio.core.engine.newStudioId
@@ -58,6 +61,7 @@ import com.swayink.studio.renderer.CanvasSceneRenderer
 import com.swayink.studio.renderer.ProjectImageCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import java.util.Base64
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -144,6 +148,7 @@ data class EditorUiState(
     val spenSettings: SPenSettings = SPenSettings(),
     val collabState: CollabSessionSnapshot = CollabSessionSnapshot(),
     val fitCanvasTrigger: Int = 0,
+    val assetRevision: Int = 0,
     val statusMessage: String? = null
 )
 
@@ -157,6 +162,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
+
+    private val _collabLiveState = MutableStateFlow(CollabLiveVisualState())
+    val collabLiveState: StateFlow<CollabLiveVisualState> = _collabLiveState.asStateFlow()
 
     private val undoStack = ArrayDeque<ProjectDocument>()
     private val redoStack = ArrayDeque<ProjectDocument>()
@@ -205,6 +213,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var lastRelayLiveStrokeSentMs: Long = 0L
 
+    @Volatile
+    private var lastLiveStrokeId: String? = null
+
+    @Volatile
+    private var lastLiveSentPointCount: Int = 0
+
     private var collabHost: CollabRoomHost? = null
     private var collabClient: CollabRoomClient? = null
     private var collabRelayHost: CollabRelayHost? = null
@@ -214,6 +228,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val lanDiscovery = LanRoomDiscovery(viewModelScope)
     private val remoteCursorMap = ConcurrentHashMap<String, RemoteCursorState>()
     private val remoteLiveStrokeMap = ConcurrentHashMap<String, Pair<String, Stroke>>()
+    private val requestedAssetsInFlight = ConcurrentHashMap<String, Long>()
 
     init {
         viewModelScope.launch {
@@ -505,6 +520,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val collab = _uiState.value.collabState
         val targetLayerId = committedLayerId
         if (collab.isActive && targetLayerId != null) {
+            lastLiveStrokeId = null
+            lastLiveSentPointCount = 0
+            sendCollabPacket(
+                CollabPacket.LiveStrokePacket(
+                    peerId = collab.localPeerId,
+                    layerId = targetLayerId,
+                    stroke = null,
+                    isFinished = true
+                )
+            )
             sendCollabPacket(
                 CollabPacket.StrokeCommittedPacket(
                     peerId = collab.localPeerId,
@@ -838,6 +863,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (projectId.isEmpty()) return
         viewModelScope.launch {
             val imported = projectRepo.importImageFromUri(projectId, uri) ?: return@launch
+            if (_uiState.value.collabState.isActive) {
+                val encoded = projectRepo.encodeAssetForCollab(projectId, imported.assetFileName)
+                if (encoded != null) {
+                    val (mime, b64) = encoded
+                    sendCollabPacket(
+                        CollabPacket.ImageAssetPacket(
+                            peerId = _uiState.value.collabState.localPeerId,
+                            assetFileName = imported.assetFileName,
+                            mimeType = mime,
+                            dataBase64 = b64
+                        )
+                    )
+                }
+            }
             applyDocumentChange(recordUndo = true) { doc ->
                 val cw = doc.canvasWidth.toFloat()
                 val ch = doc.canvasHeight.toFloat()
@@ -1526,6 +1565,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             },
             onRemoteDocumentSync = { _, remoteDoc ->
                 onCollabRemoteDocumentSync(remoteDoc)
+            },
+            onRemoteLiveStrokeDelta = { peerId, layerId, strokeId, points, cursor ->
+                onCollabRemoteLiveStrokeDelta(peerId, layerId, strokeId, points, cursor)
+            },
+            onRemoteImageAsset = { _, assetFileName, dataBase64 ->
+                onCollabRemoteImageAsset(assetFileName, dataBase64)
+            },
+            onRemoteAssetRequest = { _, assetFileName ->
+                onCollabRemoteAssetRequest(assetFileName)
             }
         )
         runCatching {
@@ -1613,6 +1661,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             },
             onRemoteDocumentSync = { _, remoteDoc ->
                 onCollabRemoteDocumentSync(remoteDoc)
+            },
+            onRemoteLiveStrokeDelta = { peerId, layerId, strokeId, points, cursor ->
+                onCollabRemoteLiveStrokeDelta(peerId, layerId, strokeId, points, cursor)
+            },
+            onRemoteImageAsset = { _, assetFileName, dataBase64 ->
+                onCollabRemoteImageAsset(assetFileName, dataBase64)
+            },
+            onRemoteAssetRequest = { _, assetFileName ->
+                onCollabRemoteAssetRequest(assetFileName)
             },
             onDisconnected = {
                 viewModelScope.launch { resetCollabClientState() }
@@ -1705,6 +1762,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             onRemoteDocumentSync = { _, remoteDoc ->
                 onCollabRemoteDocumentSync(remoteDoc)
             },
+            onRemoteLiveStrokeDelta = { peerId, layerId, strokeId, points, cursor ->
+                onCollabRemoteLiveStrokeDelta(peerId, layerId, strokeId, points, cursor)
+            },
+            onRemoteImageAsset = { _, assetFileName, dataBase64 ->
+                onCollabRemoteImageAsset(assetFileName, dataBase64)
+            },
+            onRemoteAssetRequest = { _, assetFileName ->
+                onCollabRemoteAssetRequest(assetFileName)
+            },
             onDisconnected = {
                 viewModelScope.launch { resetCollabClientState() }
             }
@@ -1738,6 +1804,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         )
                     }
+                    requestMissingAssetsForDocument(syncedDoc)
                 }
 
                 is CollabConnectOutcome.Rejected -> {
@@ -1816,6 +1883,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             onRemoteDocumentSync = { _, remoteDoc ->
                 onCollabRemoteDocumentSync(remoteDoc)
             },
+            onRemoteLiveStrokeDelta = { peerId, layerId, strokeId, points, cursor ->
+                onCollabRemoteLiveStrokeDelta(peerId, layerId, strokeId, points, cursor)
+            },
+            onRemoteImageAsset = { _, assetFileName, dataBase64 ->
+                onCollabRemoteImageAsset(assetFileName, dataBase64)
+            },
+            onRemoteAssetRequest = { _, assetFileName ->
+                onCollabRemoteAssetRequest(assetFileName)
+            },
             onDisconnected = {
                 viewModelScope.launch {
                     resetCollabClientState()
@@ -1852,6 +1928,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         )
                     }
+                    requestMissingAssetsForDocument(syncedDoc)
                 }
 
                 is CollabConnectOutcome.Rejected -> {
@@ -1899,10 +1976,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         resetCollabClientState()
     }
 
+    private fun publishCollabLiveState() {
+        _collabLiveState.value = CollabLiveVisualState(
+            remoteCursors = remoteCursorMap.values.toList(),
+            remoteLiveStrokes = remoteLiveStrokeMap.values.toList()
+        )
+    }
+
     private fun resetCollabClientState() {
         clearHistoryAndCollabTracking()
+        lastLiveStrokeId = null
+        lastLiveSentPointCount = 0
+        requestedAssetsInFlight.clear()
         remoteCursorMap.clear()
         remoteLiveStrokeMap.clear()
+        _collabLiveState.value = CollabLiveVisualState()
         _uiState.update { state ->
             state.copy(
                 canUndo = false,
@@ -1923,34 +2011,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val collab = _uiState.value.collabState
         if (!collab.isActive) return
         val activeLayerId = _uiState.value.document.activeLayer()?.id ?: return
-        if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY && isDrawing && stroke != null) {
-            val now = System.currentTimeMillis()
-            if (now - lastRelayCursorSentMs >= 160L) {
-                lastRelayCursorSentMs = now
-                sendCollabPacket(
-                    CollabPacket.CursorUpdate(
-                        peerId = collab.localPeerId,
-                        canvasX = canvasX,
-                        canvasY = canvasY,
-                        isDrawing = true,
-                        brushSize = stroke.baseSize
-                    )
-                )
-            }
-            if (now - lastRelayLiveStrokeSentMs >= 130L) {
-                lastRelayLiveStrokeSentMs = now
-                sendCollabPacket(
-                    CollabPacket.LiveStrokePacket(
-                        peerId = collab.localPeerId,
-                        layerId = activeLayerId,
-                        stroke = stroke,
-                        isFinished = false
-                    )
-                )
-            }
-            return
-        }
-        if (collab.connectionMode == CollabConnectionMode.INTERNET_RELAY && !isDrawing && stroke == null) {
+        val now = System.currentTimeMillis()
+        val isRelay = collab.connectionMode == CollabConnectionMode.INTERNET_RELAY
+
+        if (!isDrawing || stroke == null) {
+            lastLiveStrokeId = null
+            lastLiveSentPointCount = 0
+            lastRelayLiveStrokeSentMs = now
             sendCollabPacket(
                 CollabPacket.LiveStrokePacket(
                     peerId = collab.localPeerId,
@@ -1959,23 +2026,76 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     isFinished = true
                 )
             )
+            if (!isRelay && now - lastRelayCursorSentMs >= 16L) {
+                lastRelayCursorSentMs = now
+                sendCollabPacket(
+                    CollabPacket.CursorUpdate(
+                        peerId = collab.localPeerId,
+                        canvasX = canvasX,
+                        canvasY = canvasY,
+                        isDrawing = false,
+                        brushSize = _uiState.value.brushSize
+                    )
+                )
+            } else if (isRelay && now - lastRelayCursorSentMs >= 33L) {
+                lastRelayCursorSentMs = now
+                sendCollabPacket(
+                    CollabPacket.CursorUpdate(
+                        peerId = collab.localPeerId,
+                        canvasX = canvasX,
+                        canvasY = canvasY,
+                        isDrawing = false,
+                        brushSize = _uiState.value.brushSize
+                    )
+                )
+            }
             return
         }
-        sendCollabPacket(
-            CollabPacket.CursorUpdate(
-                peerId = collab.localPeerId,
-                canvasX = canvasX,
-                canvasY = canvasY,
-                isDrawing = isDrawing,
-                brushSize = stroke?.baseSize ?: _uiState.value.brushSize
+
+        val isNewStroke = stroke.id != lastLiveStrokeId || lastLiveSentPointCount == 0
+        if (isNewStroke) {
+            lastLiveStrokeId = stroke.id
+            lastLiveSentPointCount = stroke.points.size
+            lastRelayLiveStrokeSentMs = now
+            lastRelayCursorSentMs = now
+            sendCollabPacket(
+                CollabPacket.CursorUpdate(
+                    peerId = collab.localPeerId,
+                    canvasX = canvasX,
+                    canvasY = canvasY,
+                    isDrawing = true,
+                    brushSize = stroke.baseSize
+                )
             )
-        )
+            sendCollabPacket(
+                CollabPacket.LiveStrokePacket(
+                    peerId = collab.localPeerId,
+                    layerId = activeLayerId,
+                    stroke = stroke,
+                    isFinished = false
+                )
+            )
+            return
+        }
+
+        val minInterval = if (isRelay) 20L else 16L
+        if (now - lastRelayLiveStrokeSentMs < minInterval) return
+        val prevCount = lastLiveSentPointCount
+        if (stroke.points.size <= prevCount) return
+
+        val delta = stroke.points.subList(prevCount, stroke.points.size).toList()
+        lastLiveSentPointCount = stroke.points.size
+        lastRelayLiveStrokeSentMs = now
+        lastRelayCursorSentMs = now
         sendCollabPacket(
-            CollabPacket.LiveStrokePacket(
+            CollabPacket.LiveStrokeDeltaPacket(
                 peerId = collab.localPeerId,
                 layerId = activeLayerId,
-                stroke = stroke,
-                isFinished = !isDrawing
+                strokeId = stroke.id,
+                points = delta,
+                canvasX = canvasX,
+                canvasY = canvasY,
+                brushSize = stroke.baseSize
             )
         )
     }
@@ -2009,13 +2129,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val activeIds = peers.map { it.peerId }.toSet()
         remoteCursorMap.keys.retainAll(activeIds)
         remoteLiveStrokeMap.keys.retainAll(activeIds)
+        publishCollabLiveState()
         _uiState.update { state ->
             state.copy(
                 collabState = state.collabState.copy(
                     peers = peers,
-                    maxParticipants = maxCap,
-                    remoteCursors = remoteCursorMap.values.toList(),
-                    remoteLiveStrokes = remoteLiveStrokeMap.values.toList()
+                    maxParticipants = maxCap
                 )
             )
         }
@@ -2023,13 +2142,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun onCollabRemoteCursor(cursor: RemoteCursorState) {
         remoteCursorMap[cursor.peerId] = cursor
-        _uiState.update { state ->
-            state.copy(
-                collabState = state.collabState.copy(
-                    remoteCursors = remoteCursorMap.values.toList()
-                )
-            )
-        }
+        publishCollabLiveState()
     }
 
     private fun onCollabRemoteLiveStroke(
@@ -2044,12 +2157,82 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             if (isRecentlyCommittedStroke(stroke.id)) return
             remoteLiveStrokeMap[peerId] = layerId to stroke
         }
-        _uiState.update { state ->
-            state.copy(
-                collabState = state.collabState.copy(
-                    remoteLiveStrokes = remoteLiveStrokeMap.values.toList()
+        publishCollabLiveState()
+    }
+
+    private fun onCollabRemoteLiveStrokeDelta(
+        peerId: String,
+        layerId: String,
+        strokeId: String,
+        points: List<StrokePoint>,
+        cursor: RemoteCursorState
+    ) {
+        remoteCursorMap[peerId] = cursor
+        if (!isRecentlyCommittedStroke(strokeId) && points.isNotEmpty()) {
+            val current = remoteLiveStrokeMap[peerId]
+            if (current != null && current.second.id == strokeId) {
+                remoteLiveStrokeMap[peerId] = layerId to current.second.copy(points = current.second.points + points)
+            }
+        }
+        publishCollabLiveState()
+    }
+
+    private fun onCollabRemoteImageAsset(assetFileName: String, dataBase64: String) {
+        if (!CollabAssetSanitizer.isValidAssetFileName(assetFileName) || dataBase64.isBlank()) return
+        val projectId = _uiState.value.document.id
+        if (projectId.isEmpty()) return
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching { Base64.getDecoder().decode(dataBase64) }.getOrNull()
+            } ?: return@launch
+            val saved = projectRepo.saveImageAssetBytes(projectId, assetFileName, bytes)
+            requestedAssetsInFlight.remove(assetFileName)
+            if (saved) {
+                imageCache.evict(projectId, assetFileName)
+                renderer.clearLayerCache()
+                _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
+            }
+        }
+    }
+
+    private fun onCollabRemoteAssetRequest(assetFileName: String) {
+        if (!CollabAssetSanitizer.isValidAssetFileName(assetFileName)) return
+        val projectId = _uiState.value.document.id
+        if (projectId.isEmpty() || !projectRepo.hasImageAsset(projectId, assetFileName)) return
+        viewModelScope.launch {
+            val encoded = projectRepo.encodeAssetForCollab(projectId, assetFileName) ?: return@launch
+            val (mime, b64) = encoded
+            sendCollabPacket(
+                CollabPacket.ImageAssetPacket(
+                    peerId = _uiState.value.collabState.localPeerId,
+                    assetFileName = assetFileName,
+                    mimeType = mime,
+                    dataBase64 = b64
                 )
             )
+        }
+    }
+
+    private fun requestMissingAssetsForDocument(doc: ProjectDocument) {
+        val collab = _uiState.value.collabState
+        if (!collab.isActive || doc.id.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val missing = doc.frames
+            .flatMap { it.layers }
+            .mapNotNull { it.image?.assetFileName }
+            .distinct()
+            .filter { CollabAssetSanitizer.isValidAssetFileName(it) && !projectRepo.hasImageAsset(doc.id, it) }
+        for (assetName in missing) {
+            val lastReq = requestedAssetsInFlight[assetName]
+            if (lastReq == null || now - lastReq >= 5_000L) {
+                requestedAssetsInFlight[assetName] = now
+                sendCollabPacket(
+                    CollabPacket.AssetRequestPacket(
+                        peerId = collab.localPeerId,
+                        assetFileName = assetName
+                    )
+                )
+            }
         }
     }
 
@@ -2100,16 +2283,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 state.copy(
                     document = doc.copy(frames = newFrames),
-                    autosaveState = AutosaveState.DIRTY,
-                    collabState = if (didRemoveLive) {
-                        state.collabState.copy(
-                            remoteLiveStrokes = remoteLiveStrokeMap.values.toList()
-                        )
-                    } else {
-                        state.collabState
-                    }
+                    autosaveState = AutosaveState.DIRTY
                 )
             }
+        }
+        if (didRemoveLive) {
+            publishCollabLiveState()
         }
         if (_uiState.value.collabState.role == CollabRole.HOST) {
             scheduleAutosave()
@@ -2147,6 +2326,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun onCollabRemoteDocumentSync(remoteDoc: ProjectDocument) {
+        var mergedForAssets: ProjectDocument? = null
         synchronized(documentLock) {
             _uiState.update { state ->
                 val local = state.document
@@ -2162,12 +2342,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         remoteDoc.frames.firstOrNull()?.layers?.lastOrNull()?.id ?: remoteDoc.activeLayerId
                     }
                 )
+                mergedForAssets = mergedDoc
                 state.copy(
                     document = mergedDoc,
                     autosaveState = AutosaveState.DIRTY
                 )
             }
         }
+        mergedForAssets?.let { requestMissingAssetsForDocument(it) }
         if (_uiState.value.collabState.role == CollabRole.HOST) {
             scheduleAutosave()
         }

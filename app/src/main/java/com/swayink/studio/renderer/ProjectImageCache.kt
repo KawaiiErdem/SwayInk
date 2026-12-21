@@ -29,6 +29,10 @@ class ProjectImageCache(context: Context) {
         return bmp
     }
 
+    fun evict(projectId: String, assetFileName: String) {
+        cache.remove("$projectId/$assetFileName")
+    }
+
     fun evictAll() {
         cache.evictAll()
     }

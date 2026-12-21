@@ -46,6 +46,10 @@ class DesktopImageCache(private val storage: DesktopStorage) {
     fun clear() {
         cache.clear()
     }
+
+    fun evict(projectId: String, assetFileName: String) {
+        cache.remove("$projectId/$assetFileName")?.close()
+    }
 }
 
 data class DesktopSceneRenderOptions(

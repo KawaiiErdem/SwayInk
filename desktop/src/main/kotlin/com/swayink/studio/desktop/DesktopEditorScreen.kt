@@ -50,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,7 +59,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.awtEventOrNull
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -73,6 +76,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -89,13 +93,19 @@ import com.swayink.studio.core.engine.StrokeSmoother
 import com.swayink.studio.core.engine.StudioThemePreset
 import com.swayink.studio.i18n.LocalStrings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Rect as SkiaRect
 import java.awt.FileDialog
 import java.awt.Frame
+import java.awt.MouseInfo
+import java.awt.event.MouseEvent
 import java.io.File
 import javax.swing.SwingUtilities
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
@@ -169,10 +179,6 @@ fun DesktopEditorScreen(
     val currentRenderTimeProvider: () -> Float = {
         if (editorState.isPlaying) playbackClockState.value else 0f
     }
-
-    var liveStroke by remember { mutableStateOf<Stroke?>(null) }
-    var liveStrokeLayerId by remember { mutableStateOf<String?>(null) }
-    var hoverScreenPos by remember { mutableStateOf<Offset?>(null) }
 
     val activeLayer = doc.activeLayer()
     val deskBg = if (sem.isDark) Color(0xFF0E0F12) else Color(0xFFE4E0D8)
@@ -374,8 +380,6 @@ fun DesktopEditorScreen(
         }
 
         // Main Workspace
-        val latestEditorState by rememberUpdatedState(editorState)
-        val latestSpaceHeld by rememberUpdatedState(isSpaceHeld)
         val latestTimeProvider by rememberUpdatedState(currentRenderTimeProvider)
 
         Box(
@@ -384,254 +388,24 @@ fun DesktopEditorScreen(
                 .fillMaxWidth()
                 .clipToBounds()
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { viewportSize = it }
-                    .pointerInput(doc.id) {
-                        var isPanning = false
-                        var isDrawing = false
-                        var lastPanPos = Offset.Zero
-                        var lastPoint: StrokePoint? = null
-                        var prevPointTimeMs = System.currentTimeMillis()
-                        var activeDraftStroke: Stroke? = null
-                        var activeDraftLayerId: String? = null
-
-                        fun finishActiveStroke() {
-                            val draft = activeDraftStroke
-                            val layerId = activeDraftLayerId
-                            isDrawing = false
-                            activeDraftStroke = null
-                            activeDraftLayerId = null
-                            liveStroke = null
-                            liveStrokeLayerId = null
-                            lastPoint = null
-                            if (draft != null && layerId != null) {
-                                controller.commitLocalStroke(draft, layerId)
-                            }
-                        }
-
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull() ?: continue
-                                val pos = change.position
-                                val curEditor = latestEditorState
-
-                                when (event.type) {
-                                    PointerEventType.Scroll -> {
-                                        val deltaY = change.scrollDelta.y
-                                        if (deltaY != 0f) {
-                                            val factor = if (deltaY < 0f) 1.12f else 1f / 1.12f
-                                            val oldZoom = zoom
-                                            val newZoom = (oldZoom * factor).coerceIn(0.15f, 12f)
-                                            panX = pos.x - (pos.x - panX) * (newZoom / oldZoom)
-                                            panY = pos.y - (pos.y - panY) * (newZoom / oldZoom)
-                                            zoom = newZoom
-                                            change.consume()
-                                        }
-                                    }
-
-                                    PointerEventType.Press -> {
-                                        hoverScreenPos = pos
-                                        if (isDrawing) {
-                                            finishActiveStroke()
-                                        }
-                                        if (latestSpaceHeld || event.buttons.isTertiaryPressed || event.buttons.isSecondaryPressed) {
-                                            isPanning = true
-                                            lastPanPos = pos
-                                            change.consume()
-                                        } else if (event.buttons.isPrimaryPressed) {
-                                            val cx = (pos.x - panX) / zoom
-                                            val cy = (pos.y - panY) / zoom
-                                            if (curEditor.isEditingPivot) {
-                                                controller.setCustomPivot(cx, cy)
-                                                change.consume()
-                                            } else if (curEditor.activeTool == DesktopActiveTool.EYEDROPPER) {
-                                                controller.sampleColorAt(cx, cy, latestTimeProvider())
-                                                change.consume()
-                                            } else {
-                                                val template = controller.buildStrokeTemplate()
-                                                val targetLayer = curEditor.document?.activeLayer()
-                                                if (template != null && targetLayer != null) {
-                                                    val rawPressure = if (change.type == PointerType.Stylus && change.pressure > 0f) {
-                                                        change.pressure.coerceIn(0.05f, 1f)
-                                                    } else {
-                                                        0.75f
-                                                    }
-                                                    val p0 = StrokePoint(
-                                                        x = cx,
-                                                        y = cy,
-                                                        pressure = rawPressure,
-                                                        dtMs = 0
-                                                    )
-                                                    isDrawing = true
-                                                    lastPoint = p0
-                                                    prevPointTimeMs = System.currentTimeMillis()
-                                                    activeDraftStroke = template.copy(points = listOf(p0))
-                                                    activeDraftLayerId = targetLayer.id
-                                                    liveStroke = activeDraftStroke
-                                                    liveStrokeLayerId = activeDraftLayerId
-                                                    controller.sendLocalCursor(cx, cy, isDrawing = true)
-                                                    controller.sendLiveStroke(targetLayer.id, activeDraftStroke, isFinished = false, force = true)
-                                                    change.consume()
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    PointerEventType.Move -> {
-                                        hoverScreenPos = pos
-                                        val cx = (pos.x - panX) / zoom
-                                        val cy = (pos.y - panY) / zoom
-
-                                        if (isPanning) {
-                                            panX += pos.x - lastPanPos.x
-                                            panY += pos.y - lastPanPos.y
-                                            lastPanPos = pos
-                                            change.consume()
-                                        } else if (isDrawing && activeDraftStroke != null && activeDraftLayerId != null) {
-                                            if (!event.buttons.isPrimaryPressed) {
-                                                finishActiveStroke()
-                                            } else if (curEditor.isEditingPivot) {
-                                                controller.setCustomPivot(cx, cy)
-                                            } else {
-                                                val nowMs = System.currentTimeMillis()
-                                                val dt = (nowMs - prevPointTimeMs).toInt().coerceIn(1, 200)
-                                                val rawPressure = if (change.type == PointerType.Stylus && change.pressure > 0f) {
-                                                    change.pressure.coerceIn(0.05f, 1f)
-                                                } else {
-                                                    0.75f
-                                                }
-                                                val raw = StrokePoint(x = cx, y = cy, pressure = rawPressure, dtMs = dt)
-                                                val smoothed = StrokeSmoother.stabilizePoint(
-                                                    previous = lastPoint,
-                                                    raw = raw,
-                                                    stabilization = curEditor.stabilization
-                                                )
-                                                if (StrokeSmoother.shouldAppendPoint(lastPoint, smoothed, minDistancePx = 1.4f)) {
-                                                    prevPointTimeMs = nowMs
-                                                    lastPoint = smoothed
-                                                    val updated = activeDraftStroke!!.copy(
-                                                        points = activeDraftStroke!!.points + smoothed
-                                                    )
-                                                    activeDraftStroke = updated
-                                                    liveStroke = updated
-                                                    controller.sendLocalCursor(cx, cy, isDrawing = true)
-                                                    controller.sendLiveStroke(activeDraftLayerId!!, updated, isFinished = false)
-                                                }
-                                            }
-                                            change.consume()
-                                        } else {
-                                            controller.sendLocalCursor(cx, cy, isDrawing = false)
-                                        }
-                                    }
-
-                                    PointerEventType.Release -> {
-                                        if (isPanning && !event.buttons.isTertiaryPressed && !event.buttons.isSecondaryPressed && !event.buttons.isPrimaryPressed) {
-                                            isPanning = false
-                                        }
-                                        if (isDrawing) {
-                                            finishActiveStroke()
-                                            change.consume()
-                                        }
-                                    }
-
-                                    PointerEventType.Exit -> {
-                                        hoverScreenPos = null
-                                    }
-                                }
-                            }
-                        }
-                    }
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val activeRenderTimeSec = if (editorState.isPlaying) playbackClockState.value else 0f
-                    val activeFrameIndex = if (editorState.isPlaying && doc.frames.size > 1) {
-                        val loop = doc.loopDurationSec.coerceAtLeast(0.5f)
-                        ((activeRenderTimeSec / loop) * doc.frames.size).toInt().coerceIn(0, doc.frames.lastIndex)
-                    } else {
-                        doc.activeFrameIndex.coerceIn(0, doc.frames.lastIndex)
-                    }
-                    drawIntoCanvas { canvas ->
-                        val skia = canvas.nativeCanvas
-                        skia.save()
-                        skia.translate(panX, panY)
-                        skia.scale(zoom, zoom)
-                        skia.clipRect(
-                            SkiaRect.makeWH(doc.canvasWidth.toFloat(), doc.canvasHeight.toFloat())
-                        )
-                        uiRenderer.renderScene(
-                            canvas = skia,
-                            document = doc,
-                            timeSec = activeRenderTimeSec,
-                            options = DesktopSceneRenderOptions(
-                                showDraftingCheckerboard = true,
-                                showDraftingGrid = editorState.showGrid,
-                                showOnionSkin = doc.onionSkinEnabled,
-                                frameIndexOverride = activeFrameIndex,
-                                liveStroke = liveStroke,
-                                liveStrokeLayerId = liveStrokeLayerId,
-                                remoteLiveStrokes = collabState.remoteLiveStrokes
-                            )
-                        )
-                        skia.restore()
-                    }
-
-                    if (editorState.isEditingPivot && activeLayer != null) {
-                        val (px, py) = MotionMath.resolvePivot(activeLayer, doc.canvasWidth, doc.canvasHeight)
-                        val sx = panX + px * zoom
-                        val sy = panY + py * zoom
-                        drawCircle(cs.tertiary, radius = 12.dp.toPx(), center = Offset(sx, sy), style = ComposeStroke(width = 2.5.dp.toPx()))
-                        drawLine(cs.tertiary, Offset(sx - 18.dp.toPx(), sy), Offset(sx + 18.dp.toPx(), sy), strokeWidth = 2.dp.toPx())
-                        drawLine(cs.tertiary, Offset(sx, sy - 18.dp.toPx()), Offset(sx, sy + 18.dp.toPx()), strokeWidth = 2.dp.toPx())
-                    }
-
-                    val hover = hoverScreenPos
-                    if (hover != null && editorState.activeTool != DesktopActiveTool.EYEDROPPER && !editorState.isEditingPivot) {
-                        val radius = (editorState.brushSize * 0.5f * zoom).coerceIn(2f, 200f)
-                        drawCircle(
-                            color = cs.primary.copy(alpha = 0.65f),
-                            radius = radius,
-                            center = hover,
-                            style = ComposeStroke(width = 1.4.dp.toPx())
-                        )
-                    }
-
-                    for (cursor in collabState.remoteCursors) {
-                        val sx = panX + cursor.canvasX * zoom
-                        val sy = panY + cursor.canvasY * zoom
-                        val r = ((cursor.brushSize * 0.5f * zoom)).coerceIn(5f, 48f)
-                        drawCircle(
-                            color = Color(cursor.colorArgb),
-                            radius = r,
-                            center = Offset(sx, sy),
-                            style = ComposeStroke(width = if (cursor.isDrawing) 2.5.dp.toPx() else 1.8.dp.toPx())
-                        )
-                    }
-                }
-
-                // Remote cursor name labels
-                for (cursor in collabState.remoteCursors) {
-                    val sx = (panX + cursor.canvasX * zoom).roundToInt()
-                    val sy = (panY + cursor.canvasY * zoom).roundToInt() - 28
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(sx, sy) }
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(cursor.colorArgb).copy(alpha = 0.92f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = cursor.displayName,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+            DesktopCanvasLayer(
+                controller = controller,
+                doc = doc,
+                editorState = editorState,
+                uiRenderer = uiRenderer,
+                playbackClockState = playbackClockState,
+                isSpaceHeld = isSpaceHeld,
+                zoom = zoom,
+                panX = panX,
+                panY = panY,
+                onViewportTransform = { z, px, py ->
+                    zoom = z
+                    panX = px
+                    panY = py
+                },
+                onViewportSizeChanged = { viewportSize = it },
+                currentRenderTimeProvider = latestTimeProvider
+            )
 
             // Left Compact Floating Rail
             Surface(
@@ -1012,4 +786,447 @@ private suspend fun saveDesktopExportFile(
         }
     }
     result
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopCanvasLayer(
+    controller: DesktopStudioController,
+    doc: com.swayink.studio.core.engine.ProjectDocument,
+    editorState: DesktopEditorUiState,
+    uiRenderer: DesktopSceneRenderer,
+    playbackClockState: androidx.compose.runtime.State<Float>,
+    isSpaceHeld: Boolean,
+    zoom: Float,
+    panX: Float,
+    panY: Float,
+    onViewportTransform: (zoom: Float, panX: Float, panY: Float) -> Unit,
+    onViewportSizeChanged: (IntSize) -> Unit,
+    currentRenderTimeProvider: () -> Float
+) {
+    val cs = MaterialTheme.colorScheme
+    val density = LocalDensity.current.density
+    val coroutineScope = rememberCoroutineScope()
+    val collabLive by controller.collabLiveState.collectAsState()
+    val activeLayer = doc.activeLayer()
+
+    var liveStroke by remember { mutableStateOf<Stroke?>(null) }
+    var liveStrokeLayerId by remember { mutableStateOf<String?>(null) }
+    var hoverScreenPos by remember { mutableStateOf<Offset?>(null) }
+
+    val latestEditorState by rememberUpdatedState(editorState)
+    val latestSpaceHeld by rememberUpdatedState(isSpaceHeld)
+    val latestTimeProvider by rememberUpdatedState(currentRenderTimeProvider)
+    val latestZoom by rememberUpdatedState(zoom)
+    val latestPanX by rememberUpdatedState(panX)
+    val latestPanY by rememberUpdatedState(panY)
+    val latestOnTransform by rememberUpdatedState(onViewportTransform)
+    val latestDensity by rememberUpdatedState(density)
+
+    val smoothedCursors = remember { HashMap<String, FloatArray>() }
+    val remoteAnimTickState = remember { mutableStateOf(0) }
+
+    LaunchedEffect(editorState.assetRevision) {
+        uiRenderer.clearLayerCache()
+    }
+
+    LaunchedEffect(collabLive.remoteCursors.isNotEmpty() || collabLive.remoteLiveStrokes.isNotEmpty(), editorState.isPlaying) {
+        if (!editorState.isPlaying && (collabLive.remoteCursors.isNotEmpty() || collabLive.remoteLiveStrokes.isNotEmpty())) {
+            while (isActive) {
+                withFrameNanos {
+                    remoteAnimTickState.value = remoteAnimTickState.value + 1
+                }
+            }
+        }
+    }
+
+    DisposableEffect(doc.id) {
+        onDispose {
+            DesktopRawPointerCapture.endCapture()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { onViewportSizeChanged(it) }
+            .pointerInput(doc.id) {
+                var isPanning = false
+                var isDrawing = false
+                var lastPanPos = Offset.Zero
+                var lastPoint: StrokePoint? = null
+                var prevPointTimeMs = System.currentTimeMillis()
+                var activeDraftStroke: Stroke? = null
+                var activeDraftLayerId: String? = null
+                var pressLocalPx = Offset.Zero
+                var pressScreenX = 0
+                var pressScreenY = 0
+                var hasScreenAnchor = false
+                var lastRawEventWhenMs = 0L
+                var lastMoveHandledMs = 0L
+                var lastPolledScreenX = Int.MIN_VALUE
+                var lastPolledScreenY = Int.MIN_VALUE
+                var touchFallbackPollJob: Job? = null
+
+                fun appendSampleAtLocalPos(localPos: Offset, pressure: Float, sampleTimeMs: Long) {
+                    val curEditor = latestEditorState
+                    val draft = activeDraftStroke ?: return
+                    val layerId = activeDraftLayerId ?: return
+                    val cx = (localPos.x - latestPanX) / latestZoom
+                    val cy = (localPos.y - latestPanY) / latestZoom
+                    val dt = (sampleTimeMs - prevPointTimeMs).toInt().coerceIn(1, 200)
+                    val raw = StrokePoint(x = cx, y = cy, pressure = pressure, dtMs = dt)
+                    val smoothed = StrokeSmoother.stabilizePoint(
+                        previous = lastPoint,
+                        raw = raw,
+                        stabilization = curEditor.stabilization
+                    )
+                    if (StrokeSmoother.shouldAppendPoint(lastPoint, smoothed, minDistancePx = 1.4f)) {
+                        prevPointTimeMs = sampleTimeMs
+                        lastPoint = smoothed
+                        val updated = draft.copy(points = draft.points + smoothed)
+                        activeDraftStroke = updated
+                        liveStroke = updated
+                        controller.sendLiveStrokeUpdate(layerId, updated, cx, cy, isFinished = false)
+                    }
+                }
+
+                fun finishActiveStroke() {
+                    touchFallbackPollJob?.cancel()
+                    touchFallbackPollJob = null
+                    DesktopRawPointerCapture.endCapture()
+                    val draft = activeDraftStroke
+                    val layerId = activeDraftLayerId
+                    isDrawing = false
+                    hasScreenAnchor = false
+                    activeDraftStroke = null
+                    activeDraftLayerId = null
+                    liveStroke = null
+                    liveStrokeLayerId = null
+                    lastPoint = null
+                    if (draft != null && layerId != null) {
+                        controller.commitLocalStroke(draft, layerId)
+                    }
+                }
+
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: continue
+                        val pos = change.position
+                        val curEditor = latestEditorState
+                        val awtEvent = event.awtEventOrNull
+
+                        when (event.type) {
+                            PointerEventType.Scroll -> {
+                                val deltaY = change.scrollDelta.y
+                                if (deltaY != 0f) {
+                                    val factor = if (deltaY < 0f) 1.12f else 1f / 1.12f
+                                    val oldZoom = latestZoom
+                                    val newZoom = (oldZoom * factor).coerceIn(0.15f, 12f)
+                                    val newPanX = pos.x - (pos.x - latestPanX) * (newZoom / oldZoom)
+                                    val newPanY = pos.y - (pos.y - latestPanY) * (newZoom / oldZoom)
+                                    latestOnTransform(newZoom, newPanX, newPanY)
+                                    change.consume()
+                                }
+                            }
+
+                            PointerEventType.Press -> {
+                                hoverScreenPos = pos
+                                if (isDrawing) {
+                                    finishActiveStroke()
+                                }
+                                if (latestSpaceHeld || event.buttons.isTertiaryPressed || event.buttons.isSecondaryPressed) {
+                                    isPanning = true
+                                    lastPanPos = pos
+                                    change.consume()
+                                } else {
+                                    val cx = (pos.x - latestPanX) / latestZoom
+                                    val cy = (pos.y - latestPanY) / latestZoom
+                                    if (curEditor.isEditingPivot) {
+                                        controller.setCustomPivot(cx, cy)
+                                        change.consume()
+                                    } else if (curEditor.activeTool == DesktopActiveTool.EYEDROPPER) {
+                                        controller.sampleColorAt(cx, cy, latestTimeProvider())
+                                        change.consume()
+                                    } else {
+                                        val template = controller.buildStrokeTemplate()
+                                        val targetLayer = curEditor.document?.activeLayer()
+                                        if (template != null && targetLayer != null) {
+                                            val rawPressure = if (change.type == PointerType.Stylus && change.pressure > 0f) {
+                                                change.pressure.coerceIn(0.05f, 1f)
+                                            } else {
+                                                0.75f
+                                            }
+                                            val nowMs = System.currentTimeMillis()
+                                            val p0 = StrokePoint(
+                                                x = cx,
+                                                y = cy,
+                                                pressure = rawPressure,
+                                                dtMs = 0
+                                            )
+                                            isDrawing = true
+                                            lastPoint = p0
+                                            prevPointTimeMs = nowMs
+                                            lastMoveHandledMs = nowMs
+                                            pressLocalPx = pos
+                                            val screenPt = awtEvent?.let { java.awt.Point(it.xOnScreen, it.yOnScreen) }
+                                                ?: runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                                            if (screenPt != null) {
+                                                pressScreenX = screenPt.x
+                                                pressScreenY = screenPt.y
+                                                lastPolledScreenX = screenPt.x
+                                                lastPolledScreenY = screenPt.y
+                                                hasScreenAnchor = true
+                                            } else {
+                                                hasScreenAnchor = false
+                                            }
+                                            lastRawEventWhenMs = awtEvent?.getWhen() ?: nowMs
+                                            DesktopRawPointerCapture.beginCapture()
+
+                                            activeDraftStroke = template.copy(points = listOf(p0))
+                                            activeDraftLayerId = targetLayer.id
+                                            liveStroke = activeDraftStroke
+                                            liveStrokeLayerId = activeDraftLayerId
+                                            controller.sendLiveStrokeUpdate(
+                                                targetLayer.id,
+                                                activeDraftStroke,
+                                                cx,
+                                                cy,
+                                                isFinished = false,
+                                                force = true
+                                            )
+                                            touchFallbackPollJob?.cancel()
+                                            touchFallbackPollJob = coroutineScope.launch(Dispatchers.Main.immediate) {
+                                                while (isActive && isDrawing) {
+                                                    delay(12L)
+                                                    val pollNow = System.currentTimeMillis()
+                                                    if (isDrawing && hasScreenAnchor && pollNow - lastMoveHandledMs >= 22L) {
+                                                        val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                                                        if (pt != null && (pt.x != lastPolledScreenX || pt.y != lastPolledScreenY)) {
+                                                            lastPolledScreenX = pt.x
+                                                            lastPolledScreenY = pt.y
+                                                            val d = latestDensity
+                                                            val localPos = Offset(
+                                                                pressLocalPx.x + (pt.x - pressScreenX) * d,
+                                                                pressLocalPx.y + (pt.y - pressScreenY) * d
+                                                            )
+                                                            hoverScreenPos = localPos
+                                                            appendSampleAtLocalPos(localPos, 0.75f, pollNow)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            }
+
+                            PointerEventType.Move -> {
+                                hoverScreenPos = pos
+                                val nowMs = System.currentTimeMillis()
+                                lastMoveHandledMs = nowMs
+                                val cx = (pos.x - latestPanX) / latestZoom
+                                val cy = (pos.y - latestPanY) / latestZoom
+
+                                if (isPanning) {
+                                    latestOnTransform(
+                                        latestZoom,
+                                        latestPanX + (pos.x - lastPanPos.x),
+                                        latestPanY + (pos.y - lastPanPos.y)
+                                    )
+                                    lastPanPos = pos
+                                    change.consume()
+                                } else if (isDrawing && activeDraftStroke != null && activeDraftLayerId != null) {
+                                    if (curEditor.isEditingPivot) {
+                                        controller.setCustomPivot(cx, cy)
+                                    } else {
+                                        val rawPressure = if (change.type == PointerType.Stylus && change.pressure > 0f) {
+                                            change.pressure.coerceIn(0.05f, 1f)
+                                        } else {
+                                            0.75f
+                                        }
+                                        val rawSamples = DesktopRawPointerCapture.drainSamplesSince(lastRawEventWhenMs)
+                                        if (rawSamples.isNotEmpty() && hasScreenAnchor) {
+                                            val d = latestDensity
+                                            for (sample in rawSamples) {
+                                                if (sample.eventId == MouseEvent.MOUSE_DRAGGED || sample.eventId == MouseEvent.MOUSE_MOVED) {
+                                                    val samplePos = Offset(
+                                                        pressLocalPx.x + (sample.xOnScreen - pressScreenX) * d,
+                                                        pressLocalPx.y + (sample.yOnScreen - pressScreenY) * d
+                                                    )
+                                                    appendSampleAtLocalPos(samplePos, rawPressure, sample.whenMs.coerceAtLeast(prevPointTimeMs + 1L))
+                                                    if (sample.whenMs > lastRawEventWhenMs) {
+                                                        lastRawEventWhenMs = sample.whenMs
+                                                    }
+                                                }
+                                            }
+                                        } else if (change.historical.isNotEmpty()) {
+                                            for (hist in change.historical) {
+                                                appendSampleAtLocalPos(hist.position, rawPressure, hist.uptimeMillis.coerceAtLeast(prevPointTimeMs + 1L))
+                                            }
+                                        }
+                                        appendSampleAtLocalPos(pos, rawPressure, nowMs)
+                                        if (awtEvent != null) {
+                                            pressLocalPx = pos
+                                            pressScreenX = awtEvent.xOnScreen
+                                            pressScreenY = awtEvent.yOnScreen
+                                            lastPolledScreenX = awtEvent.xOnScreen
+                                            lastPolledScreenY = awtEvent.yOnScreen
+                                            hasScreenAnchor = true
+                                            if (awtEvent.getWhen() > lastRawEventWhenMs) {
+                                                lastRawEventWhenMs = awtEvent.getWhen()
+                                            }
+                                        }
+                                    }
+                                    change.consume()
+                                } else {
+                                    controller.sendLocalCursor(cx, cy, isDrawing = false)
+                                }
+                            }
+
+                            PointerEventType.Enter -> {
+                                if (isDrawing && !event.buttons.isPrimaryPressed && !change.pressed) {
+                                    finishActiveStroke()
+                                }
+                            }
+
+                            PointerEventType.Release -> {
+                                if (isPanning && !event.buttons.isTertiaryPressed && !event.buttons.isSecondaryPressed && !event.buttons.isPrimaryPressed) {
+                                    isPanning = false
+                                }
+                                if (isDrawing) {
+                                    val rawSamples = DesktopRawPointerCapture.drainSamplesSince(lastRawEventWhenMs)
+                                    if (rawSamples.isNotEmpty() && hasScreenAnchor) {
+                                        val d = latestDensity
+                                        for (sample in rawSamples) {
+                                            val samplePos = Offset(
+                                                pressLocalPx.x + (sample.xOnScreen - pressScreenX) * d,
+                                                pressLocalPx.y + (sample.yOnScreen - pressScreenY) * d
+                                            )
+                                            appendSampleAtLocalPos(samplePos, 0.75f, sample.whenMs.coerceAtLeast(prevPointTimeMs + 1L))
+                                        }
+                                    }
+                                    appendSampleAtLocalPos(pos, 0.75f, System.currentTimeMillis())
+                                    finishActiveStroke()
+                                    change.consume()
+                                }
+                            }
+
+                            PointerEventType.Exit -> {
+                                hoverScreenPos = null
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val _assetRev = editorState.assetRevision
+            val _remoteTick = remoteAnimTickState.value
+            val activeRenderTimeSec = if (editorState.isPlaying) playbackClockState.value else 0f
+            val activeFrameIndex = if (editorState.isPlaying && doc.frames.size > 1) {
+                val loop = doc.loopDurationSec.coerceAtLeast(0.5f)
+                ((activeRenderTimeSec / loop) * doc.frames.size).toInt().coerceIn(0, doc.frames.lastIndex)
+            } else {
+                doc.activeFrameIndex.coerceIn(0, doc.frames.lastIndex)
+            }
+            drawIntoCanvas { canvas ->
+                val skia = canvas.nativeCanvas
+                skia.save()
+                skia.translate(panX, panY)
+                skia.scale(zoom, zoom)
+                skia.clipRect(
+                    SkiaRect.makeWH(doc.canvasWidth.toFloat(), doc.canvasHeight.toFloat())
+                )
+                uiRenderer.renderScene(
+                    canvas = skia,
+                    document = doc,
+                    timeSec = activeRenderTimeSec,
+                    options = DesktopSceneRenderOptions(
+                        showDraftingCheckerboard = true,
+                        showDraftingGrid = editorState.showGrid,
+                        showOnionSkin = doc.onionSkinEnabled,
+                        frameIndexOverride = activeFrameIndex,
+                        liveStroke = liveStroke,
+                        liveStrokeLayerId = liveStrokeLayerId,
+                        remoteLiveStrokes = collabLive.remoteLiveStrokes
+                    )
+                )
+                skia.restore()
+            }
+
+            if (editorState.isEditingPivot && activeLayer != null) {
+                val (px, py) = MotionMath.resolvePivot(activeLayer, doc.canvasWidth, doc.canvasHeight)
+                val sx = panX + px * zoom
+                val sy = panY + py * zoom
+                drawCircle(cs.tertiary, radius = 12.dp.toPx(), center = Offset(sx, sy), style = ComposeStroke(width = 2.5.dp.toPx()))
+                drawLine(cs.tertiary, Offset(sx - 18.dp.toPx(), sy), Offset(sx + 18.dp.toPx(), sy), strokeWidth = 2.dp.toPx())
+                drawLine(cs.tertiary, Offset(sx, sy - 18.dp.toPx()), Offset(sx, sy + 18.dp.toPx()), strokeWidth = 2.dp.toPx())
+            }
+
+            val hover = hoverScreenPos
+            if (hover != null && editorState.activeTool != DesktopActiveTool.EYEDROPPER && !editorState.isEditingPivot) {
+                val radius = (editorState.brushSize * 0.5f * zoom).coerceIn(2f, 200f)
+                drawCircle(
+                    color = cs.primary.copy(alpha = 0.65f),
+                    radius = radius,
+                    center = hover,
+                    style = ComposeStroke(width = 1.4.dp.toPx())
+                )
+            }
+
+            val activeIds = collabLive.remoteCursors.mapTo(HashSet()) { it.peerId }
+            smoothedCursors.keys.removeIf { it !in activeIds }
+            for (cursor in collabLive.remoteCursors) {
+                val cur = smoothedCursors.getOrPut(cursor.peerId) {
+                    floatArrayOf(cursor.canvasX, cursor.canvasY)
+                }
+                val dx = cursor.canvasX - cur[0]
+                val dy = cursor.canvasY - cur[1]
+                val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                if (dist > 240f || dist < 0.25f) {
+                    cur[0] = cursor.canvasX
+                    cur[1] = cursor.canvasY
+                } else {
+                    cur[0] = cur[0] + dx * 0.45f
+                    cur[1] = cur[1] + dy * 0.45f
+                }
+                val sx = panX + cur[0] * zoom
+                val sy = panY + cur[1] * zoom
+                val r = ((cursor.brushSize * 0.5f * zoom)).coerceIn(5f, 48f)
+                drawCircle(
+                    color = Color(cursor.colorArgb),
+                    radius = r,
+                    center = Offset(sx, sy),
+                    style = ComposeStroke(width = if (cursor.isDrawing) 2.5.dp.toPx() else 1.8.dp.toPx())
+                )
+            }
+        }
+
+        // Remote cursor name labels
+        for (cursor in collabLive.remoteCursors) {
+            val smoothed = smoothedCursors[cursor.peerId]
+            val cx = smoothed?.get(0) ?: cursor.canvasX
+            val cy = smoothed?.get(1) ?: cursor.canvasY
+            val sx = (panX + cx * zoom).roundToInt()
+            val sy = (panY + cy * zoom).roundToInt() - 28
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(sx, sy) }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(cursor.colorArgb).copy(alpha = 0.92f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = cursor.displayName,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
 }

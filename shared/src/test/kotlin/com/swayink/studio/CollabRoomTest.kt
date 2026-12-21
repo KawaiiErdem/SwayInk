@@ -1,5 +1,6 @@
 package com.swayink.studio
 
+import com.swayink.studio.core.collab.CollabAssetSanitizer
 import com.swayink.studio.core.collab.CollabConnectOutcome
 import com.swayink.studio.core.collab.CollabPacket
 import com.swayink.studio.core.collab.CollabRejectReason
@@ -239,6 +240,97 @@ class CollabRoomTest {
             assertTrue(s.collab.title.isNotBlank())
             assertTrue(s.collab.hostStartBtn.isNotBlank())
             assertTrue(s.desktopShortcutsHint.isNotBlank())
+        }
+    }
+
+    @Test
+    fun lanDeltaAndImageAssetPacketsRoundTripAndSanitizerRejectsTraversal() = runBlocking {
+        assertTrue(CollabAssetSanitizer.isValidAssetFileName("img_abc123.png"))
+        assertTrue(!CollabAssetSanitizer.isValidAssetFileName("../evil.png"))
+        assertTrue(!CollabAssetSanitizer.isValidAssetFileName("/etc/passwd"))
+        assertTrue(!CollabAssetSanitizer.isValidAssetFileName("dir/file.png"))
+        assertTrue(!CollabAssetSanitizer.isValidAssetFileName(""))
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val deltaDeferred = CompletableDeferred<List<StrokePoint>>()
+        val assetDeferred = CompletableDeferred<Pair<String, String>>()
+        val reqDeferred = CompletableDeferred<String>()
+        val host = CollabRoomHost(
+            scope = scope,
+            roomName = "Delta Test",
+            hostDisplayName = "Host",
+            configuredPort = 0,
+            enableLanBroadcast = false,
+            documentProvider = { ProjectDocument() },
+            onPeersChanged = { _, _ -> },
+            onRemoteCursor = { },
+            onRemoteLiveStroke = { _, _, _, _ -> },
+            onRemoteStrokeCommitted = { _, _, _, _ -> },
+            onRemoteUndoStroke = { _, _, _, _ -> },
+            onRemoteDocumentSync = { _, _ -> },
+            onRemoteLiveStrokeDelta = { _, _, _, points, _ ->
+                deltaDeferred.complete(points)
+            },
+            onRemoteImageAsset = { _, name, b64 ->
+                assetDeferred.complete(name to b64)
+            },
+            onRemoteAssetRequest = { _, name ->
+                reqDeferred.complete(name)
+            }
+        )
+        var client: CollabRoomClient? = null
+        try {
+            val port = host.start()
+            client = CollabRoomClient(
+                scope = scope,
+                hostAddress = "127.0.0.1",
+                port = port,
+                displayName = "Smartboard",
+                onPeersChanged = { _, _ -> },
+                onRemoteCursor = { },
+                onRemoteLiveStroke = { _, _, _, _ -> },
+                onRemoteStrokeCommitted = { _, _, _, _ -> },
+                onRemoteUndoStroke = { _, _, _, _ -> },
+                onRemoteDocumentSync = { _, _ -> },
+                onDisconnected = { }
+            )
+            val outcome = client.connect()
+            assertTrue(outcome is CollabConnectOutcome.Accepted)
+
+            val pts = listOf(StrokePoint(12f, 24f, 0.7f), StrokePoint(32f, 48f, 0.8f))
+            client.send(
+                CollabPacket.LiveStrokeDeltaPacket(
+                    peerId = "",
+                    layerId = "layer-1",
+                    strokeId = "stroke-1",
+                    points = pts,
+                    canvasX = 32f,
+                    canvasY = 48f,
+                    brushSize = 10f
+                )
+            )
+            client.send(
+                CollabPacket.ImageAssetPacket(
+                    peerId = "",
+                    assetFileName = "img_test.png",
+                    mimeType = "image/png",
+                    dataBase64 = "aGVsbG8="
+                )
+            )
+            client.send(
+                CollabPacket.AssetRequestPacket(
+                    peerId = "",
+                    assetFileName = "img_missing.png"
+                )
+            )
+
+            assertEquals(pts, withTimeout(3000) { deltaDeferred.await() })
+            assertEquals("img_test.png" to "aGVsbG8=", withTimeout(3000) { assetDeferred.await() })
+            assertEquals("img_missing.png", withTimeout(3000) { reqDeferred.await() })
+        } finally {
+            client?.disconnect()
+            host.stop()
+            scope.cancel()
         }
     }
 }

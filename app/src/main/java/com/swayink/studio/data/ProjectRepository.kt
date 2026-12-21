@@ -2,8 +2,10 @@ package com.swayink.studio.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
+import com.swayink.studio.core.collab.CollabAssetSanitizer
 import com.swayink.studio.core.engine.AnimationFrame
 import com.swayink.studio.core.engine.BrushType
 import com.swayink.studio.core.engine.DrawingLayer
@@ -25,6 +27,7 @@ import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Base64
 import kotlin.math.roundToInt
 
 data class ImportedImageResult(
@@ -213,6 +216,80 @@ class ProjectRepository(private val context: Context) {
             atomicWriteBytes(targetFile, baos.toByteArray())
             ImportedImageResult(assetFileName = assetName, width = w, height = h)
         }.getOrNull()
+    }
+
+    fun hasImageAsset(projectId: String, assetFileName: String): Boolean {
+        return CollabAssetSanitizer.isValidAssetFileName(assetFileName) &&
+            imageAssetFile(projectId, assetFileName).exists()
+    }
+
+    suspend fun saveImageAssetBytes(
+        projectId: String,
+        assetFileName: String,
+        bytes: ByteArray
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!CollabAssetSanitizer.isValidAssetFileName(assetFileName)) return@withContext false
+        if (bytes.isEmpty() || bytes.size > 4_000_000) return@withContext false
+        runCatching {
+            val targetFile = imageAssetFile(projectId, assetFileName)
+            targetFile.parentFile?.mkdirs()
+            atomicWriteBytes(targetFile, bytes)
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun encodeAssetForCollab(
+        projectId: String,
+        assetFileName: String
+    ): Pair<String, String>? = withContext(Dispatchers.IO) {
+        if (!CollabAssetSanitizer.isValidAssetFileName(assetFileName)) return@withContext null
+        val file = imageAssetFile(projectId, assetFileName)
+        if (!file.exists()) return@withContext null
+        val rawBytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
+        if (rawBytes.isEmpty()) return@withContext null
+        val encoder = Base64.getEncoder()
+        if (rawBytes.size <= 450_000) {
+            val mime = if (assetFileName.endsWith(".jpg", ignoreCase = true) ||
+                assetFileName.endsWith(".jpeg", ignoreCase = true)
+            ) {
+                "image/jpeg"
+            } else {
+                "image/png"
+            }
+            return@withContext mime to encoder.encodeToString(rawBytes)
+        }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath) ?: return@withContext null
+        try {
+            val maxDim = 1280
+            val srcW = decoded.width.coerceAtLeast(1)
+            val srcH = decoded.height.coerceAtLeast(1)
+            val scale = minOf(maxDim.toFloat() / srcW.toFloat(), maxDim.toFloat() / srcH.toFloat(), 1f)
+            val outW = (srcW * scale).roundToInt().coerceAtLeast(1)
+            val outH = (srcH * scale).roundToInt().coerceAtLeast(1)
+            val scaled = if (scale < 0.999f) {
+                Bitmap.createScaledBitmap(decoded, outW, outH, true)
+            } else {
+                decoded
+            }
+            try {
+                val pngOut = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.PNG, 90, pngOut)
+                val pngBytes = pngOut.toByteArray()
+                if (pngBytes.size <= 600_000) {
+                    "image/png" to encoder.encodeToString(pngBytes)
+                } else {
+                    val jpgOut = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, jpgOut)
+                    val jpgBytes = jpgOut.toByteArray()
+                    if (jpgBytes.size > 900_000) return@withContext null
+                    "image/jpeg" to encoder.encodeToString(jpgBytes)
+                }
+            } finally {
+                if (scaled !== decoded) scaled.recycle()
+            }
+        } finally {
+            decoded.recycle()
+        }
     }
 
     suspend fun deleteProject(id: String) = withContext(Dispatchers.IO) {

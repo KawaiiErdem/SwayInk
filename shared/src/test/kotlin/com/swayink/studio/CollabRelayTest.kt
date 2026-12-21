@@ -740,4 +740,33 @@ class CollabRelayTest {
             broker.stop()
         }
     }
+
+    @Test
+    fun deltaAndAssetPacketsEncryptAndDecryptThroughRelayCrypto() {
+        val code = "H-7K9P2M"
+        val delta = CollabPacket.LiveStrokeDeltaPacket(
+            peerId = "p1",
+            layerId = "l1",
+            strokeId = "s1",
+            points = listOf(StrokePoint(1f, 2f, 0.5f), StrokePoint(5f, 9f, 0.8f)),
+            canvasX = 5f,
+            canvasY = 9f,
+            brushSize = 12f
+        )
+        val deltaBytes = CollabRelayCrypto.encryptPacket(code, delta)
+        assertEquals(delta, CollabRelayCrypto.decryptPacket(code, deltaBytes))
+
+        val asset = CollabPacket.ImageAssetPacket(
+            peerId = "p1",
+            assetFileName = "img_board.jpg",
+            mimeType = "image/jpeg",
+            dataBase64 = "AQIDBA=="
+        )
+        val assetBytes = CollabRelayCrypto.encryptPacket(code, asset)
+        assertEquals(asset, CollabRelayCrypto.decryptPacket(code, assetBytes))
+
+        val req = CollabPacket.AssetRequestPacket(peerId = "p2", assetFileName = "img_board.jpg")
+        val reqBytes = CollabRelayCrypto.encryptPacket(code, req)
+        assertEquals(req, CollabRelayCrypto.decryptPacket(code, reqBytes))
+    }
 }

@@ -211,6 +211,14 @@ fun EditorScreen(
         }
     }
 
+    LaunchedEffect(viewModel, canvasViewRef) {
+        val view = canvasViewRef ?: return@LaunchedEffect
+        viewModel.collabLiveState.collect { live ->
+            view.remoteLiveStrokes = live.remoteLiveStrokes
+            view.remoteCursors = live.remoteCursors
+        }
+    }
+
     if (!state.isLoaded) {
         Box(
             modifier = Modifier
@@ -341,8 +349,7 @@ fun EditorScreen(
                 view.isPivotOverlayVisible = state.openPanel == InspectorPanel.MOTION
                 view.isPivotEditMode = state.isPivotEditMode
                 view.isImageEditMode = state.isImageEditMode
-                view.remoteLiveStrokes = state.collabState.remoteLiveStrokes
-                view.remoteCursors = state.collabState.remoteCursors
+                view.assetRevision = state.assetRevision
             }
         )
 

@@ -2,6 +2,7 @@ package com.swayink.studio.core.collab
 
 import com.swayink.studio.core.engine.ProjectDocument
 import com.swayink.studio.core.engine.Stroke
+import com.swayink.studio.core.engine.StrokePoint
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -148,6 +149,34 @@ sealed interface CollabPacket {
     ) : CollabPacket
 
     @Serializable
+    @SerialName("live_stroke_delta")
+    data class LiveStrokeDeltaPacket(
+        val peerId: String,
+        val layerId: String,
+        val strokeId: String,
+        val points: List<StrokePoint>,
+        val canvasX: Float,
+        val canvasY: Float,
+        val brushSize: Float
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("image_asset")
+    data class ImageAssetPacket(
+        val peerId: String,
+        val assetFileName: String,
+        val mimeType: String = "image/jpeg",
+        val dataBase64: String
+    ) : CollabPacket
+
+    @Serializable
+    @SerialName("asset_request")
+    data class AssetRequestPacket(
+        val peerId: String,
+        val assetFileName: String
+    ) : CollabPacket
+
+    @Serializable
     @SerialName("stroke_committed")
     data class StrokeCommittedPacket(
         val peerId: String,
@@ -244,6 +273,9 @@ internal fun stampBlankPeerId(
     return when (packet) {
         is CollabPacket.CursorUpdate -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
         is CollabPacket.LiveStrokePacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.LiveStrokeDeltaPacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.ImageAssetPacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
+        is CollabPacket.AssetRequestPacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
         is CollabPacket.StrokeCommittedPacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
         is CollabPacket.UndoStrokePacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
         is CollabPacket.DocumentSyncPacket -> if (overwrite || packet.peerId.isBlank()) packet.copy(peerId = fallbackPeerId) else packet
@@ -254,6 +286,9 @@ internal fun stampBlankPeerId(
 internal fun extractPacketPeerId(packet: CollabPacket): String? = when (packet) {
     is CollabPacket.CursorUpdate -> packet.peerId
     is CollabPacket.LiveStrokePacket -> packet.peerId
+    is CollabPacket.LiveStrokeDeltaPacket -> packet.peerId
+    is CollabPacket.ImageAssetPacket -> packet.peerId
+    is CollabPacket.AssetRequestPacket -> packet.peerId
     is CollabPacket.StrokeCommittedPacket -> packet.peerId
     is CollabPacket.UndoStrokePacket -> packet.peerId
     is CollabPacket.DocumentSyncPacket -> packet.peerId
@@ -280,4 +315,20 @@ data class CollabSessionSnapshot(
     val connectionFailed: Boolean = false
 ) {
     val isActive: Boolean get() = role != CollabRole.OFFLINE
+}
+
+data class CollabLiveVisualState(
+    val remoteCursors: List<RemoteCursorState> = emptyList(),
+    val remoteLiveStrokes: List<Pair<String, Stroke>> = emptyList()
+)
+
+object CollabAssetSanitizer {
+    private val validFileNameRegex = Regex("^[a-zA-Z0-9._-]+$")
+
+    fun isValidAssetFileName(name: String): Boolean {
+        return name.isNotBlank() &&
+            name.length <= 120 &&
+            !name.contains("..") &&
+            validFileNameRegex.matches(name)
+    }
 }

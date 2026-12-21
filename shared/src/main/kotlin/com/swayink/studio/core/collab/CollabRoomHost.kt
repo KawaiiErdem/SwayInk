@@ -2,6 +2,7 @@ package com.swayink.studio.core.collab
 
 import com.swayink.studio.core.engine.ProjectDocument
 import com.swayink.studio.core.engine.Stroke
+import com.swayink.studio.core.engine.StrokePoint
 import com.swayink.studio.core.engine.newStudioId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +39,10 @@ class CollabRoomHost(
     private val onRemoteLiveStroke: (peerId: String, layerId: String, stroke: Stroke?, isFinished: Boolean) -> Unit,
     private val onRemoteStrokeCommitted: (peerId: String, frameIndex: Int, layerId: String, stroke: Stroke) -> Unit,
     private val onRemoteUndoStroke: (peerId: String, frameIndex: Int, layerId: String, strokeId: String) -> Unit,
-    private val onRemoteDocumentSync: (peerId: String, document: ProjectDocument) -> Unit
+    private val onRemoteDocumentSync: (peerId: String, document: ProjectDocument) -> Unit,
+    private val onRemoteLiveStrokeDelta: (peerId: String, layerId: String, strokeId: String, points: List<StrokePoint>, cursor: RemoteCursorState) -> Unit = { _, _, _, _, _ -> },
+    private val onRemoteImageAsset: (peerId: String, assetFileName: String, dataBase64: String) -> Unit = { _, _, _ -> },
+    private val onRemoteAssetRequest: (peerId: String, assetFileName: String) -> Unit = { _, _ -> }
 ) {
 
     private class GuestConnection(
@@ -307,6 +311,38 @@ class CollabRoomHost(
                 val safe = packet.copy(peerId = sender.peerId)
                 broadcastToGuests(safe, excludePeerId = sender.peerId)
                 onRemoteLiveStroke(sender.peerId, safe.layerId, safe.stroke, safe.isFinished)
+            }
+
+            is CollabPacket.LiveStrokeDeltaPacket -> {
+                val safe = packet.copy(peerId = sender.peerId)
+                broadcastToGuests(safe, excludePeerId = sender.peerId)
+                onRemoteLiveStrokeDelta(
+                    sender.peerId,
+                    safe.layerId,
+                    safe.strokeId,
+                    safe.points,
+                    RemoteCursorState(
+                        peerId = sender.peerId,
+                        displayName = sender.displayName,
+                        colorArgb = sender.colorArgb,
+                        canvasX = safe.canvasX,
+                        canvasY = safe.canvasY,
+                        isDrawing = true,
+                        brushSize = safe.brushSize
+                    )
+                )
+            }
+
+            is CollabPacket.ImageAssetPacket -> {
+                val safe = packet.copy(peerId = sender.peerId)
+                broadcastToGuests(safe, excludePeerId = sender.peerId)
+                onRemoteImageAsset(sender.peerId, safe.assetFileName, safe.dataBase64)
+            }
+
+            is CollabPacket.AssetRequestPacket -> {
+                val safe = packet.copy(peerId = sender.peerId)
+                broadcastToGuests(safe, excludePeerId = sender.peerId)
+                onRemoteAssetRequest(sender.peerId, safe.assetFileName)
             }
 
             is CollabPacket.StrokeCommittedPacket -> {

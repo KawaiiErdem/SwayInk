@@ -51,7 +51,7 @@ enum class ActiveTool {
 
 class DrawingCanvasView(
     context: Context,
-    imageCache: ProjectImageCache = ProjectImageCache(context)
+    private val imageCache: ProjectImageCache = ProjectImageCache(context)
 ) : View(context) {
 
     var document: ProjectDocument = ProjectDocument()
@@ -184,6 +184,16 @@ class DrawingCanvasView(
         set(value) {
             if (field !== value) {
                 field = value
+                invalidate()
+            }
+        }
+
+    var assetRevision: Int = 0
+        set(value) {
+            if (field != value) {
+                field = value
+                imageCache.evictAll()
+                sceneRenderer.clearLayerCache()
                 invalidate()
             }
         }
@@ -358,6 +368,7 @@ class DrawingCanvasView(
         textSize = 11f * resources.displayMetrics.density
     }
     private val remoteBadgeRect = RectF()
+    private val smoothedRemoteCursors = HashMap<String, FloatArray>()
     private var lastLiveBroadcastMs = 0L
 
     init {
@@ -1127,7 +1138,7 @@ class DrawingCanvasView(
         val cb = onLiveStrokeUpdated ?: return
         val stroke = activeStroke ?: return
         val now = SystemClock.uptimeMillis()
-        if (!force && now - lastLiveBroadcastMs < 35L) return
+        if (!force && now - lastLiveBroadcastMs < 16L) return
         lastLiveBroadcastMs = now
         cb.invoke(stroke.copy(points = activeStrokePoints.toList()), x, y, true)
     }
@@ -1546,7 +1557,7 @@ class DrawingCanvasView(
             drawEyedropperLoupe(canvas)
         }
 
-        if (isPlaying || activeStroke != null || isDraggingPivot || remoteLiveStrokes.isNotEmpty()) {
+        if (isPlaying || activeStroke != null || isDraggingPivot || remoteLiveStrokes.isNotEmpty() || remoteCursors.isNotEmpty()) {
             postInvalidateOnAnimation()
         }
     }
@@ -1555,8 +1566,23 @@ class DrawingCanvasView(
         val density = resources.displayMetrics.density
         val padH = 7f * density
         val padV = 3f * density
+        val activeIds = remoteCursors.mapTo(HashSet()) { it.peerId }
+        smoothedRemoteCursors.keys.retainAll(activeIds)
         for (cursor in remoteCursors) {
-            canvasToScreen(cursor.canvasX, cursor.canvasY, scratchPointArr)
+            val cur = smoothedRemoteCursors.getOrPut(cursor.peerId) {
+                floatArrayOf(cursor.canvasX, cursor.canvasY)
+            }
+            val dx = cursor.canvasX - cur[0]
+            val dy = cursor.canvasY - cur[1]
+            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (dist > 240f || dist < 0.25f) {
+                cur[0] = cursor.canvasX
+                cur[1] = cursor.canvasY
+            } else {
+                cur[0] += dx * 0.45f
+                cur[1] += dy * 0.45f
+            }
+            canvasToScreen(cur[0], cur[1], scratchPointArr)
             val sx = scratchPointArr[0]
             val sy = scratchPointArr[1]
             val ringR = ((cursor.brushSize * zoomScale) * 0.5f).coerceIn(5f * density, 48f * density)

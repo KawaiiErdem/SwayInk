@@ -2,6 +2,7 @@ package com.swayink.studio.core.collab
 
 import com.swayink.studio.core.engine.ProjectDocument
 import com.swayink.studio.core.engine.Stroke
+import com.swayink.studio.core.engine.StrokePoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,7 +36,10 @@ class CollabRoomClient(
     private val onRemoteStrokeCommitted: (peerId: String, frameIndex: Int, layerId: String, stroke: Stroke) -> Unit,
     private val onRemoteUndoStroke: (peerId: String, frameIndex: Int, layerId: String, strokeId: String) -> Unit,
     private val onRemoteDocumentSync: (peerId: String, document: ProjectDocument) -> Unit,
-    private val onDisconnected: (String) -> Unit
+    private val onDisconnected: (String) -> Unit,
+    private val onRemoteLiveStrokeDelta: (peerId: String, layerId: String, strokeId: String, points: List<StrokePoint>, cursor: RemoteCursorState) -> Unit = { _, _, _, _, _ -> },
+    private val onRemoteImageAsset: (peerId: String, assetFileName: String, dataBase64: String) -> Unit = { _, _, _ -> },
+    private val onRemoteAssetRequest: (peerId: String, assetFileName: String) -> Unit = { _, _ -> }
 ) {
 
     @Volatile
@@ -185,6 +189,36 @@ class CollabRoomClient(
             is CollabPacket.LiveStrokePacket -> {
                 if (packet.peerId == localPeerId) return
                 onRemoteLiveStroke(packet.peerId, packet.layerId, packet.stroke, packet.isFinished)
+            }
+
+            is CollabPacket.LiveStrokeDeltaPacket -> {
+                if (packet.peerId == localPeerId) return
+                val peer = knownPeers.firstOrNull { it.peerId == packet.peerId }
+                onRemoteLiveStrokeDelta(
+                    packet.peerId,
+                    packet.layerId,
+                    packet.strokeId,
+                    packet.points,
+                    RemoteCursorState(
+                        peerId = packet.peerId,
+                        displayName = peer?.displayName ?: packet.peerId,
+                        colorArgb = peer?.colorArgb ?: COLLAB_PEER_COLORS[0],
+                        canvasX = packet.canvasX,
+                        canvasY = packet.canvasY,
+                        isDrawing = true,
+                        brushSize = packet.brushSize
+                    )
+                )
+            }
+
+            is CollabPacket.ImageAssetPacket -> {
+                if (packet.peerId == localPeerId) return
+                onRemoteImageAsset(packet.peerId, packet.assetFileName, packet.dataBase64)
+            }
+
+            is CollabPacket.AssetRequestPacket -> {
+                if (packet.peerId == localPeerId) return
+                onRemoteAssetRequest(packet.peerId, packet.assetFileName)
             }
 
             is CollabPacket.StrokeCommittedPacket -> {

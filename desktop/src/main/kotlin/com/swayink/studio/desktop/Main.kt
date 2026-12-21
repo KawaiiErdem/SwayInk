@@ -21,7 +21,9 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import java.awt.Dimension
 
-fun main() = application {
+fun main() {
+    DesktopRawPointerCapture.install()
+    application {
     val controller = remember { DesktopStudioController() }
     val settings by controller.settings.collectAsState()
     val galleryState by controller.galleryState.collectAsState()
@@ -160,4 +162,5 @@ fun main() = application {
             }
         }
     }
+}
 }

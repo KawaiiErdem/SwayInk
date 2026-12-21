@@ -1,5 +1,6 @@
 package com.swayink.studio.desktop
 
+import com.swayink.studio.core.collab.CollabAssetSanitizer
 import com.swayink.studio.core.engine.AnimationFrame
 import com.swayink.studio.core.engine.BrushType
 import com.swayink.studio.core.engine.DrawingLayer
@@ -27,6 +28,7 @@ import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Base64
 import kotlin.math.roundToInt
 
 object DesktopJson {
@@ -188,6 +190,79 @@ class DesktopStorage(
             atomicWriteBytes(File(dir, assetName), outBytes)
             DesktopImportedImage(assetName, outW, outH)
         }
+
+    fun hasImageAsset(projectId: String, assetFileName: String): Boolean {
+        return CollabAssetSanitizer.isValidAssetFileName(assetFileName) &&
+            imageAssetFile(projectId, assetFileName).exists()
+    }
+
+    suspend fun saveImageAssetBytes(
+        projectId: String,
+        assetFileName: String,
+        bytes: ByteArray
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!CollabAssetSanitizer.isValidAssetFileName(assetFileName)) return@withContext false
+        if (bytes.isEmpty() || bytes.size > 4_000_000) return@withContext false
+        runCatching {
+            val dir = assetsDir(projectId).apply { mkdirs() }
+            atomicWriteBytes(File(dir, assetFileName), bytes)
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun encodeAssetForCollab(
+        projectId: String,
+        assetFileName: String
+    ): Pair<String, String>? = withContext(Dispatchers.IO) {
+        if (!CollabAssetSanitizer.isValidAssetFileName(assetFileName)) return@withContext null
+        val file = imageAssetFile(projectId, assetFileName)
+        if (!file.exists()) return@withContext null
+        val rawBytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
+        if (rawBytes.isEmpty()) return@withContext null
+        val encoder = Base64.getEncoder()
+        if (rawBytes.size <= 450_000) {
+            val mime = if (assetFileName.endsWith(".jpg", ignoreCase = true) ||
+                assetFileName.endsWith(".jpeg", ignoreCase = true)
+            ) {
+                "image/jpeg"
+            } else {
+                "image/png"
+            }
+            return@withContext mime to encoder.encodeToString(rawBytes)
+        }
+        val raw = runCatching { Image.makeFromEncoded(rawBytes) }.getOrNull() ?: return@withContext null
+        try {
+            val maxDim = 1280
+            val srcW = raw.width.coerceAtLeast(1)
+            val srcH = raw.height.coerceAtLeast(1)
+            val scale = minOf(maxDim.toFloat() / srcW.toFloat(), maxDim.toFloat() / srcH.toFloat(), 1f)
+            val outW = (srcW * scale).roundToInt().coerceAtLeast(1)
+            val outH = (srcH * scale).roundToInt().coerceAtLeast(1)
+            val surface = Surface.makeRasterN32Premul(outW, outH)
+            try {
+                val paint = Paint().apply { isAntiAlias = true }
+                surface.canvas.drawImageRect(raw, Rect.makeWH(outW.toFloat(), outH.toFloat()), paint)
+                val snapshot = surface.makeImageSnapshot()
+                try {
+                    val pngBytes = snapshot.encodeToData(EncodedImageFormat.PNG)?.bytes
+                    if (pngBytes != null && pngBytes.size <= 600_000) {
+                        "image/png" to encoder.encodeToString(pngBytes)
+                    } else {
+                        val jpgBytes = snapshot.encodeToData(EncodedImageFormat.JPEG, 82)?.bytes
+                            ?: return@withContext null
+                        if (jpgBytes.size > 900_000) return@withContext null
+                        "image/jpeg" to encoder.encodeToString(jpgBytes)
+                    }
+                } finally {
+                    snapshot.close()
+                }
+            } finally {
+                surface.close()
+            }
+        } finally {
+            raw.close()
+        }
+    }
 
     suspend fun createProject(
         name: String,

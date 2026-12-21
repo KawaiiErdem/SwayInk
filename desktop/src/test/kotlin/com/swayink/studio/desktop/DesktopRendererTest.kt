@@ -300,4 +300,47 @@ class DesktopRendererTest {
         assertTrue(com.swayink.studio.update.SemVerComparator.isNewerVersion("v1.2.2", "1.2.1"))
         assertTrue(!com.swayink.studio.update.SemVerComparator.isNewerVersion("v1.2.2", "1.2.2"))
     }
+
+    @Test
+    fun rawPointerCaptureRingBufferAndAssetCollabStorageRoundTrip() = runBlocking {
+        DesktopRawPointerCapture.beginCapture()
+        try {
+            DesktopRawPointerCapture.recordSample(RawAwtMotionSample(10, 20, 100L, java.awt.event.MouseEvent.MOUSE_DRAGGED))
+            DesktopRawPointerCapture.recordSample(RawAwtMotionSample(15, 25, 105L, java.awt.event.MouseEvent.MOUSE_DRAGGED))
+            DesktopRawPointerCapture.recordSample(RawAwtMotionSample(20, 30, 110L, java.awt.event.MouseEvent.MOUSE_DRAGGED))
+            val drained = DesktopRawPointerCapture.drainSamplesSince(105L)
+            assertEquals(2, drained.size)
+            assertEquals(15, drained[0].xOnScreen)
+            assertEquals(20, drained[1].xOnScreen)
+            assertTrue(DesktopRawPointerCapture.drainSamplesSince(0L).isEmpty())
+        } finally {
+            DesktopRawPointerCapture.endCapture()
+        }
+
+        val storage = DesktopStorage()
+        val testDocId = "collab-asset-test-${System.currentTimeMillis()}"
+        try {
+            val s = Surface.makeRasterN32Premul(32, 32)
+            val pngBytes = try {
+                s.canvas.clear(0xFF3366FF.toInt())
+                val snap = s.makeImageSnapshot()
+                try {
+                    snap.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes
+                } finally {
+                    snap.close()
+                }
+            } finally {
+                s.close()
+            }
+            assertTrue(!storage.saveImageAssetBytes(testDocId, "../bad.png", pngBytes))
+            assertTrue(storage.saveImageAssetBytes(testDocId, "img_sync.png", pngBytes))
+            assertTrue(storage.hasImageAsset(testDocId, "img_sync.png"))
+            val encoded = storage.encodeAssetForCollab(testDocId, "img_sync.png")
+            assertTrue(encoded != null)
+            val decoded = java.util.Base64.getDecoder().decode(encoded!!.second)
+            assertEquals(pngBytes.size, decoded.size)
+        } finally {
+            storage.deleteProject(testDocId)
+        }
+    }
 }
